@@ -10,7 +10,7 @@ pub enum FlagKind {
     ReadyMarker,
     /// The build and gate code itself.
     Gate,
-    /// Cargo manifests, the build script, toolchain and CI configuration.
+    /// Cargo manifests, the build script, toolchain, CI and local check configuration.
     BuildConfig,
 }
 
@@ -147,6 +147,8 @@ fn is_build_config(path: &str) -> bool {
             | "deny.toml"
     ) || path.starts_with(".cargo/")
         || path.starts_with(".github/")
+        || path.starts_with(".githooks/")
+        || path == "scripts/check.sh"
 }
 
 /// Every reason to look closely at this diff, one entry per kind and file, most dangerous kinds
@@ -289,6 +291,8 @@ mod tests {
             ".cargo/config.toml",
             "rust-toolchain.toml",
             ".github/workflows/ci.yml",
+            ".githooks/pre-push",
+            "scripts/check.sh",
         ] {
             assert_eq!(kinds(&file(p, "+x")), [FlagKind::BuildConfig], "{p}");
         }

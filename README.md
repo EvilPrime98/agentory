@@ -10,7 +10,6 @@ A native Windows desktop app that runs the real [Claude Code](https://claude.com
 as many parallel sessions as you need, each optionally isolated in its own git worktree, with
 per-project skill, docs, git and GitHub management built in.
 
-[![CI](https://github.com/EvilPrime98/agentory/actions/workflows/ci.yml/badge.svg)](https://github.com/EvilPrime98/agentory/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/EvilPrime98/agentory)](https://github.com/EvilPrime98/agentory/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D4)
 ![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-orange)
@@ -73,6 +72,20 @@ cargo run --release
 
 Requirements: Windows 10 1809 or later (ConPTY), a recent stable Rust toolchain, and `claude` and `git`
 on your `PATH`.
+
+## Contributing
+
+Checks run on your machine, through the git hooks in `.githooks/`. Turn them on once per clone
+(its worktrees share the setting):
+
+```
+git config core.hooksPath .githooks
+```
+
+A commit is refused while any file is unformatted (`cargo fmt --all` fixes it). A push runs
+`scripts/check.sh` (format, Clippy with warnings denied, and the tests) on the checked-out commit,
+with no uncommitted or untracked files. Branch deletions, tag pushes and pushes that only change
+Markdown or `docs/` are not checked. `--no-verify` is for emergencies.
 
 ## Usage
 

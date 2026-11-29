@@ -1,0 +1,69 @@
+#!/bin/sh
+# Runs scripts/check.sh before code leaves the machine. Git passes the remote's name as $1 and one
+# "<local ref> <local sha> <remote ref> <remote sha>" line per pushed ref on stdin.
+set -eu
+
+remote=$1
+
+refuse() {
+  echo "pre-push: $1" >&2
+  exit 1
+}
+
+# Git writes a missing commit (deleted or new ref) as all zeros.
+is_zero() {
+  case "$1" in
+    *[!0]*) return 1 ;;
+  esac
+}
+
+# True unless the update only touches docs/ and Markdown. Markdown under src/ counts as code: it
+# can be embedded in the binary. An update whose files cannot be listed counts as code.
+changes_code() { # <local sha> <remote sha>
+  if is_zero "$2"; then
+    # New branch: the files of the commits the remote does not have yet.
+    files=$(git log --format= --name-only --no-renames --diff-merges=first-parent \
+      "$1" --not --remotes="$remote")
+  else
+    files=$(git diff-tree -r --name-only --no-renames "$2" "$1")
+  fi || return 0
+
+  while IFS= read -r file; do
+    case "$file" in
+      '') ;;
+      src/*.md|*/src/*.md) return 0 ;;
+      docs/*|*.md) ;;
+      *) return 0 ;;
+    esac
+  done <<EOF
+$files
+EOF
+  return 1
+}
+
+head=$(git rev-parse HEAD)
+check=
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  is_zero "$local_sha" && continue # deletion
+  case "$remote_ref" in
+    refs/tags/*) continue ;;
+  esac
+  changes_code "$local_sha" "$remote_sha" || continue
+
+  [ "$(git rev-parse "$local_sha^{commit}")" = "$head" ] ||
+    refuse "$local_ref is not the checked-out commit. Check it out, then push."
+  check=yes
+done
+
+[ -n "$check" ] || exit 0
+
+dirty=$(git status --porcelain --untracked-files=normal)
+[ -z "$dirty" ] || refuse "the working tree has uncommitted or untracked files:
+$dirty
+Commit, stash (git stash -u) or remove them, so what is checked is what is pushed."
+
+# The tests create their own repositories: Git's variables would point them at this one.
+unset $(git rev-parse --local-env-vars)
+
+sh scripts/check.sh </dev/null || refuse "the checks failed."
