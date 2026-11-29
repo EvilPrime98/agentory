@@ -9,12 +9,14 @@ use gpui::{
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
 
+pub type MenuAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub struct MenuItem {
     pub id: ElementId,
     pub icon: Icon,
     pub label: SharedString,
     pub disabled: bool,
-    pub on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_click: MenuAction,
 }
 
 pub fn context_menu(

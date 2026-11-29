@@ -490,10 +490,10 @@ impl WorkflowsPage {
                     .text_color(theme::text())
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.draft.as_mut().and_then(|d| d.steps.get_mut(i)) {
-                            if !s.skills.remove(&name) {
-                                s.skills.insert(name.clone());
-                            }
+                        if let Some(s) = this.draft.as_mut().and_then(|d| d.steps.get_mut(i))
+                            && !s.skills.remove(&name)
+                        {
+                            s.skills.insert(name.clone());
                         }
                         cx.notify();
                     }))
@@ -525,10 +525,10 @@ impl WorkflowsPage {
                                 SharedString::from(format!("step-up-{i}")),
                                 Icon::ChevronDown,
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(d) = this.draft.as_mut() {
-                                        if i + 1 < d.steps.len() {
-                                            d.steps.swap(i, i + 1);
-                                        }
+                                    if let Some(d) = this.draft.as_mut()
+                                        && i + 1 < d.steps.len()
+                                    {
+                                        d.steps.swap(i, i + 1);
                                     }
                                     cx.notify();
                                 }),
@@ -537,10 +537,10 @@ impl WorkflowsPage {
                                 SharedString::from(format!("step-rm-{i}")),
                                 Icon::Trash,
                                 cx.listener(move |this, _, _, cx| {
-                                    if let Some(d) = this.draft.as_mut() {
-                                        if i < d.steps.len() {
-                                            d.steps.remove(i);
-                                        }
+                                    if let Some(d) = this.draft.as_mut()
+                                        && i < d.steps.len()
+                                    {
+                                        d.steps.remove(i);
                                     }
                                     cx.notify();
                                 }),

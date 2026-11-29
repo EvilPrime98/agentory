@@ -264,7 +264,11 @@ fn paint_desk(window: &mut Window, o: Point<Pixels>, slot: usize, w: &WorkerView
         }
         Action::Wait => {
             rect(window, o, 38.0, 80.0, 8.0, 8.0, hand);
-            let wave = if frame / 3 % 2 == 0 { 0.0 } else { S };
+            let wave = if (frame / 3).is_multiple_of(2) {
+                0.0
+            } else {
+                S
+            };
             rect(window, o, 66.0 + wave, 44.0, 8.0, 8.0, hand);
             rect(window, o, 66.0 + wave, 52.0, 8.0, 32.0, tint(shirt));
         }
@@ -357,7 +361,7 @@ fn paint_monitor(window: &mut Window, o: Point<Pixels>, action: Action, frame: u
         Action::Terminal => {
             rect(window, o, sx + 4.0, sy + 4.0, 4.0, 2.0, rgb(0x6fd08c));
             rect(window, o, sx + 10.0, sy + 4.0, 14.0, 2.0, rgb(0xd8dbe8));
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 rect(window, o, sx + 4.0, sy + 12.0, 4.0, 4.0, rgb(0x6fd08c));
             }
         }

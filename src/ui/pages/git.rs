@@ -1928,7 +1928,7 @@ pub(super) fn diff_view(
             .flex_1()
             .min_h_0()
             .overflow_scroll()
-            .track_scroll(&scroll)
+            .track_scroll(scroll)
             .py(px(6.0))
             .when(total == 0, |s| s.child(muted_note(t("git.no_diff").into())))
             .child(

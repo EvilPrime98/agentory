@@ -32,12 +32,12 @@ fn fail(f: Failure, id: &str) -> SettingError {
 }
 
 fn root(explicit: Option<&str>) -> Res<PathBuf> {
-    if explicit.is_none() {
-        if let Some(dir) = std::env::var_os(crate::state::sessions::PROJECT_ENV) {
-            let dir = PathBuf::from(dir);
-            if dir.is_dir() {
-                return Ok(dir);
-            }
+    if explicit.is_none()
+        && let Some(dir) = std::env::var_os(crate::state::sessions::PROJECT_ENV)
+    {
+        let dir = PathBuf::from(dir);
+        if dir.is_dir() {
+            return Ok(dir);
         }
     }
     project(explicit)
@@ -113,13 +113,13 @@ pub fn dispatch(args: &mut Vec<&str>, json: bool) -> Res<String> {
             if !rest.is_empty() {
                 return Err(usage("`list` takes no arguments"));
             }
-            if let Some(s) = &status {
-                if !["open", "claimed", "review", "done", "draft"].contains(&s.as_str()) {
-                    return Err(err(
-                        "invalid",
-                        format!("status must be open, claimed, review, done or draft, got `{s}`"),
-                    ));
-                }
+            if let Some(s) = &status
+                && !["open", "claimed", "review", "done", "draft"].contains(&s.as_str())
+            {
+                return Err(err(
+                    "invalid",
+                    format!("status must be open, claimed, review, done or draft, got `{s}`"),
+                ));
             }
             let all: Vec<Task> = tasks::load(&root)
                 .into_iter()

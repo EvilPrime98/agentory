@@ -406,7 +406,7 @@ impl OfficePage {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.frame += 1;
-        if self.frame % POLL_EVERY == 0 {
+        if self.frame.is_multiple_of(POLL_EVERY) {
             self.poll(cx);
             self.load_tasks(cx);
         }
@@ -1320,15 +1320,7 @@ impl OfficePage {
     }
 
     fn skills_body(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        let names: Vec<String> = self
-            .stores
-            .skills
-            .read(cx)
-            .snapshot
-            .installed
-            .iter()
-            .cloned()
-            .collect();
+        let names: Vec<String> = self.stores.skills.read(cx).snapshot.installed.to_vec();
         div()
             .flex()
             .flex_col()

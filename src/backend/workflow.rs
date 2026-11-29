@@ -185,7 +185,7 @@ pub fn load_workflows(project: &Path) -> Vec<Workflow> {
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .filter_map(|s| serde_json::from_str(&s).ok())
         .collect();
-    out.sort_by(|a, b: &Workflow| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -257,10 +257,10 @@ fn step_refs(template: &str) -> Vec<usize> {
     while let Some(start) = rest.find("{{") {
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else { break };
-        if let Some(n) = after[..end].trim().strip_prefix("step") {
-            if let Ok(n) = n.parse::<usize>() {
-                refs.push(n);
-            }
+        if let Some(n) = after[..end].trim().strip_prefix("step")
+            && let Ok(n) = n.parse::<usize>()
+        {
+            refs.push(n);
         }
         rest = &after[end + 2..];
     }
@@ -313,7 +313,7 @@ pub fn load_runs(project_id: &str) -> Vec<Run> {
             }
         }
     }
-    out.sort_by(|a, b| b.started.cmp(&a.started));
+    out.sort_by_key(|r| std::cmp::Reverse(r.started));
     out
 }
 
@@ -325,18 +325,18 @@ pub fn save_run(project_id: &str, run: &Run) {
         return;
     }
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(json) = serde_json::to_string_pretty(run) {
-        if let Err(e) = std::fs::write(dir.join(format!("{}.json", run.id)), json) {
-            tracing::warn!("could not save run {}: {e}", run.id);
-        }
+    if let Ok(json) = serde_json::to_string_pretty(run)
+        && let Err(e) = std::fs::write(dir.join(format!("{}.json", run.id)), json)
+    {
+        tracing::warn!("could not save run {}: {e}", run.id);
     }
 }
 
 pub fn delete_run(project_id: &str, run_id: &str) {
-    if let Some(dir) = runs_dir(project_id) {
-        if safe_file_name(run_id) {
-            let _ = std::fs::remove_file(dir.join(format!("{run_id}.json")));
-        }
+    if let Some(dir) = runs_dir(project_id)
+        && safe_file_name(run_id)
+    {
+        let _ = std::fs::remove_file(dir.join(format!("{run_id}.json")));
     }
 }
 

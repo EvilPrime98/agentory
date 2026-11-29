@@ -616,12 +616,8 @@ impl TextArea {
                 }
             }
             "v" if command => self.paste(cx),
-            "escape" => {
-                if self.doc.selections.len() > 1 {
-                    self.doc.remove_secondary_cursors();
-                } else {
-                    return;
-                }
+            "escape" if self.doc.selections.len() > 1 => {
+                self.doc.remove_secondary_cursors();
             }
             _ => return,
         }
@@ -638,13 +634,13 @@ impl TextArea {
         rope.char_to_utf16_cu(rope.byte_to_char(offset.min(rope.len_bytes())))
     }
 
-    fn from_utf16(&self, offset: usize) -> usize {
+    fn byte_of_utf16(&self, offset: usize) -> usize {
         let rope = self.doc.buffer.rope();
         rope.char_to_byte(rope.utf16_cu_to_char(offset.min(rope.len_utf16_cu())))
     }
 
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.from_utf16(range.start)..self.from_utf16(range.end)
+        self.byte_of_utf16(range.start)..self.byte_of_utf16(range.end)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -935,7 +931,7 @@ impl Element for EditorElement {
         let focused = area.focus.is_focused(window);
         let elapsed = area.last_activity.elapsed();
         let phase = BLINK_HALF_PERIOD.as_millis();
-        let blink_on = (elapsed.as_millis() / phase) % 2 == 0;
+        let blink_on = (elapsed.as_millis() / phase).is_multiple_of(2);
         for selection in &area.doc.selections {
             for (row, x0, x1) in layout.range_rects(buffer, selection.range(), true, rows.clone()) {
                 selections.push(fill(rect(row, x0, x1, px(0.0), lh), theme::accent_soft()));
@@ -985,7 +981,7 @@ impl Element for EditorElement {
             window
                 .spawn(cx, async move |cx| {
                     timer.await;
-                    let _ = entity.update(cx, |area, cx| {
+                    entity.update(cx, |area, cx| {
                         area.blink_pending = false;
                         cx.notify();
                     });

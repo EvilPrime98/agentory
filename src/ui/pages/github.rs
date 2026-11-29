@@ -1067,6 +1067,7 @@ impl GithubPage {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn list_row(
         &self,
         id: String,

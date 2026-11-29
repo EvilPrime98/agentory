@@ -218,7 +218,7 @@ pub fn list() -> Vec<Entry> {
             }
         }
     }
-    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    out.sort_by_key(|e| std::cmp::Reverse(e.modified_ms));
     out
 }
 
