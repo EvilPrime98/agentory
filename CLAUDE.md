@@ -20,6 +20,11 @@ Rules:
 
 Topic branches open PRs into `dev`; releases go `dev` to `main` via `/release-doctor`.
 
+## checks
+
+- Git hooks in `.githooks/` run `scripts/check.sh` on this machine: format on commit, the whole script on push. When a hook refuses, fix the cause and rerun. Agents never pass `--no-verify`: it is the humans' emergency bypass.
+- The first push in a new worktree compiles from scratch and outlasts the default command timeout: run it in the background or with a long timeout.
+
 ## search and strings
 
 - `target/` and `graphify-out/` are huge. Search with the Grep tool and exclude them (`glob: "!{target,graphify-out,.git}/**"`); a `grep -r` from the repo root times out.
