@@ -1,2 +1,5 @@
 # Embedded with include_str! and sent to a terminal: a CR would submit the prompt.
 src/selfbuild/modify_prompt.md text eol=lf
+# Run by sh: a CR breaks them outside Git for Windows.
+.githooks/* text eol=lf
+scripts/check.sh text eol=lf
