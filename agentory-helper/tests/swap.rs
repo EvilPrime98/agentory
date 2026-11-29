@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::{fs, process};
 
+/// How deep the test exe sits under the profile folder, which holds `examples/`, differs between
+/// Cargo versions.
 fn fake_app() -> PathBuf {
-    let mut p = std::env::current_exe().unwrap();
-    p.pop(); // deps
-    p.pop();
-    p.join("examples")
-        .join(format!("fake_app{}", std::env::consts::EXE_SUFFIX))
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("fake_app{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .map(|dir| dir.join("examples").join(&name))
+        .find(|p| p.is_file())
+        .expect("the fake_app example is built with the tests")
 }
 
 fn setup(name: &str) -> (Layout, PathBuf) {
