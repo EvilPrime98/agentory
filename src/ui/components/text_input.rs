@@ -467,7 +467,7 @@ impl Element for TextLine {
         let focused = input.focus.is_focused(window);
         let elapsed = input.last_activity.elapsed();
         let phase = BLINK_HALF_PERIOD.as_millis();
-        let visible = (elapsed.as_millis() / phase) % 2 == 0;
+        let visible = (elapsed.as_millis() / phase).is_multiple_of(2);
         let caret = (focused && visible).then(|| fill(at(caret_x, px(1.0)), theme::accent()));
 
         if focused && !input.blink_pending {
@@ -478,7 +478,7 @@ impl Element for TextLine {
             window
                 .spawn(cx, async move |cx| {
                     timer.await;
-                    let _ = entity.update(cx, |input, cx| {
+                    entity.update(cx, |input, cx| {
                         input.blink_pending = false;
                         cx.notify();
                     });

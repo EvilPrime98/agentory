@@ -252,10 +252,10 @@ impl Dispatcher {
                         }
                         // An accepted task is part of the plan branch; any other branch keeps
                         // work that was not merged.
-                        if accepted {
-                            if let Err(e) = git::delete_local_branch(&repo, &wt.branch).await {
-                                tracing::warn!("could not delete the branch of a merged task: {e}");
-                            }
+                        if accepted
+                            && let Err(e) = git::delete_local_branch(&repo, &wt.branch).await
+                        {
+                            tracing::warn!("could not delete the branch of a merged task: {e}");
                         }
                     })
                     .await;
@@ -326,10 +326,10 @@ impl Dispatcher {
                     }
                     None => git::add_worktree(&p.path, &p.name, &s).await?,
                 };
-                if p.path.join("spm.json").exists() {
-                    if let Err(e) = spm::install(&wt.path, &[]).await {
-                        tracing::warn!("spm install in the worktree failed: {e}");
-                    }
+                if p.path.join("spm.json").exists()
+                    && let Err(e) = spm::install(&wt.path, &[]).await
+                {
+                    tracing::warn!("spm install in the worktree failed: {e}");
                 }
                 Ok::<_, String>(wt)
             })

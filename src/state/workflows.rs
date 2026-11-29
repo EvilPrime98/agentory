@@ -24,10 +24,10 @@ impl WorkflowsStore {
         let mut runs = workflow::load_runs(project_id);
         if let Some(old) = self.runs.get(project_id) {
             for run in &mut runs {
-                if self.active.contains_key(&run.id) {
-                    if let Some(mem) = old.iter().find(|r| r.id == run.id) {
-                        *run = mem.clone();
-                    }
+                if self.active.contains_key(&run.id)
+                    && let Some(mem) = old.iter().find(|r| r.id == run.id)
+                {
+                    *run = mem.clone();
                 }
             }
         }
@@ -141,6 +141,7 @@ impl WorkflowsStore {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
         project_id: &str,
@@ -178,6 +179,7 @@ impl WorkflowsStore {
         Some(id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn resume(
         &mut self,
         project_id: &str,
@@ -243,6 +245,7 @@ impl WorkflowsStore {
             .find(|r| r.id == run_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn drive(
         &mut self,
         project_id: String,

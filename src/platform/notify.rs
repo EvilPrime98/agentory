@@ -113,7 +113,7 @@ pub fn init(cx: &mut App, on_click: impl Fn(&str, &mut App) + 'static) {
         win::set_clicks(tx);
         cx.spawn(async move |cx| {
             while let Some(id) = rx.next().await {
-                let _ = cx.update(|cx| on_click(&id, cx));
+                cx.update(|cx| on_click(&id, cx));
             }
         })
         .detach();

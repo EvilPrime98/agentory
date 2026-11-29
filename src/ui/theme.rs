@@ -136,73 +136,6 @@ pub fn apply(pref: ThemePref, cx: &mut gpui::App) {
     .detach();
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn system_follows_the_os() {
-        assert_eq!(
-            ThemePref::System.resolve(WindowAppearance::Dark),
-            Mode::Dark
-        );
-        assert_eq!(
-            ThemePref::System.resolve(WindowAppearance::Light),
-            Mode::Light
-        );
-        assert_eq!(
-            ThemePref::Light.resolve(WindowAppearance::Dark),
-            Mode::Light
-        );
-        assert_eq!(ThemePref::Dark.resolve(WindowAppearance::Light), Mode::Dark);
-    }
-
-    fn luminance(c: Rgba) -> f32 {
-        let f = |v: f32| {
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * f(c.red) + 0.7152 * f(c.green) + 0.0722 * f(c.blue)
-    }
-
-    fn contrast(a: Rgba, b: Rgba) -> f32 {
-        let (x, y) = (luminance(a), luminance(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
-    }
-
-    #[test]
-    fn text_meets_wcag_aa_in_both_modes() {
-        // One test mutates the global mode, so both modes are checked in sequence.
-        for m in [Mode::Dark, Mode::Light] {
-            set_mode(m);
-            for bg in [
-                bg_app(),
-                bg_chrome(),
-                bg_panel(),
-                bg_sidebar(),
-                bg_terminal(),
-                bg_modal(),
-            ] {
-                for (name, fg) in [
-                    ("text", text()),
-                    ("text_secondary", text_secondary()),
-                    ("text_muted", text_muted()),
-                    ("error", error()),
-                    ("warning", warning()),
-                    ("success", success()),
-                ] {
-                    let r = contrast(fg, bg);
-                    assert!(r >= 4.5, "{name} on {bg:?} in {m:?}: {r:.2}");
-                }
-            }
-        }
-        set_mode(Mode::Dark);
-    }
-}
-
 pub fn accent() -> Rgba {
     rgb(0xd97757)
 }
@@ -375,5 +308,72 @@ pub fn register_fonts(cx: &mut gpui::App) {
     }
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         tracing::warn!("could not register the embedded fonts: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_follows_the_os() {
+        assert_eq!(
+            ThemePref::System.resolve(WindowAppearance::Dark),
+            Mode::Dark
+        );
+        assert_eq!(
+            ThemePref::System.resolve(WindowAppearance::Light),
+            Mode::Light
+        );
+        assert_eq!(
+            ThemePref::Light.resolve(WindowAppearance::Dark),
+            Mode::Light
+        );
+        assert_eq!(ThemePref::Dark.resolve(WindowAppearance::Light), Mode::Dark);
+    }
+
+    fn luminance(c: Rgba) -> f32 {
+        let f = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c.red) + 0.7152 * f(c.green) + 0.0722 * f(c.blue)
+    }
+
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn text_meets_wcag_aa_in_both_modes() {
+        // One test mutates the global mode, so both modes are checked in sequence.
+        for m in [Mode::Dark, Mode::Light] {
+            set_mode(m);
+            for bg in [
+                bg_app(),
+                bg_chrome(),
+                bg_panel(),
+                bg_sidebar(),
+                bg_terminal(),
+                bg_modal(),
+            ] {
+                for (name, fg) in [
+                    ("text", text()),
+                    ("text_secondary", text_secondary()),
+                    ("text_muted", text_muted()),
+                    ("error", error()),
+                    ("warning", warning()),
+                    ("success", success()),
+                ] {
+                    let r = contrast(fg, bg);
+                    assert!(r >= 4.5, "{name} on {bg:?} in {m:?}: {r:.2}");
+                }
+            }
+        }
+        set_mode(Mode::Dark);
     }
 }

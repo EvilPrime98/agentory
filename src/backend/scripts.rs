@@ -99,12 +99,10 @@ fn python(root: &Path, out: &mut Vec<DetectedCommand>) {
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             in_scripts = matches!(line, "[project.scripts]" | "[tool.poetry.scripts]");
-        } else if in_scripts {
-            if let Some((name, _)) = line.split_once('=') {
-                let name = name.trim().trim_matches(['"', '\'']);
-                if !name.is_empty() && !name.starts_with('#') {
-                    out.push(cmd(name, name));
-                }
+        } else if in_scripts && let Some((name, _)) = line.split_once('=') {
+            let name = name.trim().trim_matches(['"', '\'']);
+            if !name.is_empty() && !name.starts_with('#') {
+                out.push(cmd(name, name));
             }
         }
     }
