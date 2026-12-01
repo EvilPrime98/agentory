@@ -33,6 +33,7 @@ enum SettingsTab {
     General,
     Sessions,
     Projects,
+    Git,
     Terminal,
     Speech,
     Shortcuts,
@@ -40,10 +41,11 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::General,
         Self::Sessions,
         Self::Projects,
+        Self::Git,
         Self::Terminal,
         Self::Speech,
         Self::Shortcuts,
@@ -55,6 +57,7 @@ impl SettingsTab {
             Self::General => "settings.tab.general",
             Self::Sessions => "settings.tab.sessions",
             Self::Projects => "settings.tab.projects",
+            Self::Git => "settings.tab.git",
             Self::Terminal => "settings.tab.terminal",
             Self::Speech => "settings.tab.speech",
             Self::Shortcuts => "settings.tab.shortcuts",
@@ -653,6 +656,36 @@ impl SettingsPage {
         ]));
 
         col.into_any_element()
+    }
+
+    fn git_tab(&self, prefs: &crate::state::prefs::Prefs) -> AnyElement {
+        const CHECKBOX_LABEL_INSET: f32 = 24.0;
+        let stores = self.stores.clone();
+        list(vec![
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(checkbox(
+                    "pref-show-stashes",
+                    t("settings.git.show_stashes"),
+                    prefs.show_stashes,
+                    move |value, _, cx| {
+                        stores
+                            .prefs
+                            .update(cx, |p, cx| p.update(cx, |p| p.show_stashes = value));
+                    },
+                ))
+                .child(
+                    div()
+                        .pl(px(CHECKBOX_LABEL_INSET))
+                        .text_size(px(12.0))
+                        .text_color(theme::text_muted())
+                        .child(t("settings.git.show_stashes_hint")),
+                )
+                .into_any_element(),
+        ])
+        .into_any_element()
     }
 
     fn folder_inputs(&self, cx: &mut Context<Self>) -> Div {
@@ -1409,6 +1442,7 @@ impl Render for SettingsPage {
             SettingsTab::General => self.general_tab(&prefs),
             SettingsTab::Sessions => self.sessions_tab(&prefs, cx),
             SettingsTab::Projects => self.projects_tab(cx),
+            SettingsTab::Git => self.git_tab(&prefs),
             SettingsTab::Terminal => self.terminal_tab(prefs.terminal_font_size),
             SettingsTab::Speech => self.speech_tab(&prefs, cx),
             SettingsTab::Shortcuts => self.shortcuts_tab(&prefs, cx),

@@ -69,6 +69,7 @@ A folder is a relative path inside the project. Absolute paths, `..` and the pro
 | `language` | choice | `system`, `english`, `spanish` | `system` | Interface language. `system` follows the OS locale. |
 | `claude-command` | string | any | empty | Program started in each agent session. Empty means `claude` from `PATH`. |
 | `ask-worktree` | bool | `true`, `false` | `true` | Offer a git worktree when starting a session in a git project. |
+| `show-stashes` | bool | `true`, `false` | `true` | Show the stash box and stash list on the Git page. |
 | `send-doc-prompt` | bool | `true`, `false` | `false` | Submit the prompt, not just type it, when running a doc from the Docs page. |
 | `doc-prompt` | string | any | `@{doc} -> implement` | Prompt for running a doc from the Docs page. `{doc}` is the doc path relative to the project. Empty restores the default. |
 | `docs-dir` | folder | relative path | `docs` | Docs folder, relative to the project root. Empty restores the default. |

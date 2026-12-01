@@ -69,6 +69,7 @@ pub struct Prefs {
     pub workflow_allowed_tools: String,
     /// Offer a git worktree when starting a session in a git project.
     pub ask_worktree: bool,
+    pub show_stashes: bool,
     /// Submit the prompt (not just type it) when running a doc from the Docs page.
     pub send_doc_prompt: bool,
     pub doc_prompt: String,
@@ -164,6 +165,7 @@ impl Default for Prefs {
             claude_command: String::new(),
             workflow_allowed_tools: DEFAULT_WORKFLOW_TOOLS.into(),
             ask_worktree: true,
+            show_stashes: true,
             send_doc_prompt: false,
             doc_prompt: DEFAULT_DOC_PROMPT.into(),
             docs_dir: Folder::Docs.builtin().into(),
@@ -406,6 +408,7 @@ mod tests {
         let p: Prefs = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
         assert!(!p.notifications);
         assert!(p.ask_worktree);
+        assert!(p.show_stashes);
         assert!(!p.send_doc_prompt);
         assert!(!p.self_build_enabled);
         assert_eq!(p.terminal_font_size, 13.0);

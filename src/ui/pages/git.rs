@@ -145,12 +145,16 @@ impl EventEmitter<GoBack> for GitPage {}
 
 type Loaded = Option<(PathBuf, String, Status, Vec<Stash>)>;
 
-async fn load(path: PathBuf) -> Result<Loaded, String> {
+async fn load(path: PathBuf, show_stashes: bool) -> Result<Loaded, String> {
     let Some((root, scope)) = git::repo_root(&path).await? else {
         return Ok(None);
     };
     let status = git::status(&root, &scope).await?;
-    let stashes = git::stash_list(&root).await.unwrap_or_default();
+    let stashes = if show_stashes {
+        git::stash_list(&root).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(Some((root, scope, status, stashes)))
 }
 
@@ -185,7 +189,15 @@ impl GitPage {
         let message = cx.new(TextArea::new);
         let stash_input = cx.new(|cx| TextInput::new(t("git.stash.placeholder"), cx));
         let branch_input = cx.new(|cx| TextInput::new(t("git.branch.name_placeholder"), cx));
+        let mut show_stashes = stores.prefs.read(cx).prefs.show_stashes;
         let subs = vec![
+            cx.observe(&stores.prefs, move |this: &mut Self, prefs, cx| {
+                let show = prefs.read(cx).prefs.show_stashes;
+                if std::mem::replace(&mut show_stashes, show) != show {
+                    this.refresh(cx);
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&message, |this, _, ev: &TextAreaEvent, cx| {
                 if matches!(ev, TextAreaEvent::Submit) {
                     this.commit(cx);
@@ -262,6 +274,10 @@ impl GitPage {
         this
     }
 
+    fn show_stashes(&self, cx: &gpui::App) -> bool {
+        self.stores.prefs.read(cx).prefs.show_stashes
+    }
+
     // ---- loading -----------------------------------------------------------------------------
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -273,8 +289,9 @@ impl GitPage {
             return;
         };
         self.refreshing = true;
+        let show_stashes = self.show_stashes(cx);
         cx.spawn(async move |this, cx| {
-            let result = runtime::run(load(path)).await;
+            let result = runtime::run(load(path, show_stashes)).await;
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 this.apply(result, cx);
@@ -1368,7 +1385,7 @@ impl GitPage {
                 )
                 .w_full(),
             )
-            .child(self.stash_box(cx))
+            .children(self.show_stashes(cx).then(|| self.stash_box(cx)))
             .into_any_element()
     }
 
@@ -1604,7 +1621,7 @@ impl GitPage {
             }
             groups.extend(overflow_note(status.unstaged.len()));
         }
-        if !self.stashes.is_empty() {
+        if self.show_stashes(cx) && !self.stashes.is_empty() {
             groups.extend(self.stash_rows(cx));
         }
         if status.total() == 0 {

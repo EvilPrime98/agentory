@@ -52,6 +52,12 @@ pub const SETTINGS: &[Setting] = &[
         description: "Offer a git worktree when starting a session in a git project.",
     },
     Setting {
+        key: "show-stashes",
+        field: "showStashes",
+        kind: Kind::Bool,
+        description: "Show the stash box and stash list on the Git page.",
+    },
+    Setting {
         key: "send-doc-prompt",
         field: "sendDocPrompt",
         kind: Kind::Bool,
