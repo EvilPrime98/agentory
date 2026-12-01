@@ -754,7 +754,7 @@ impl SettingsPage {
             .map(|p| {
                 let custom =
                     p.use_worktree.is_some() || p.docs_dir.is_some() || p.issues_dir.is_some();
-                (p.id.clone(), p.name.clone(), custom)
+                (p.id.clone(), p.display_name().to_string(), custom)
             })
             .collect();
         let none_added = projects.is_empty();
@@ -835,7 +835,10 @@ impl SettingsPage {
             .scope
             .as_deref()
             .and_then(|id| self.stores.projects.read(cx).get(id));
-        let title = project.map_or_else(|| t("settings.folders.default"), |p| p.name.clone());
+        let title = project.map_or_else(
+            || t("settings.folders.default"),
+            |p| p.display_name().to_string(),
+        );
         let path = project.map(|p| p.path.display().to_string());
         let worktree = project
             .filter(|p| p.is_git_repo())

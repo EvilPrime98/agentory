@@ -13,6 +13,12 @@ pub const GLOBAL_ID: &str = "global";
 pub struct Project {
     pub id: String,
     pub name: String,
+    #[serde(
+        default,
+        deserialize_with = "string_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub custom_name: Option<String>,
     pub path: PathBuf,
     /// Remembered answer to "worktree or project folder?" (`None`: not decided yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +49,14 @@ pub fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>,
     Ok(serde_json::Value::deserialize(d)?
         .as_str()
         .map(str::to_string))
+}
+
+pub fn single_line(raw: &str) -> String {
+    raw.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +117,7 @@ impl Project {
         Self {
             id: new_id("p"),
             name,
+            custom_name: None,
             path,
             use_worktree: None,
             skill_args: BTreeMap::new(),
@@ -112,6 +127,23 @@ impl Project {
             docs_dir: None,
             issues_dir: None,
         }
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.custom_name.as_deref().unwrap_or(&self.name)
+    }
+
+    pub fn set_custom_name(&mut self, raw: &str) -> bool {
+        if self.is_global() {
+            return false;
+        }
+        let name = single_line(raw);
+        let next = (!name.is_empty() && name != self.name).then_some(name);
+        if next == self.custom_name {
+            return false;
+        }
+        self.custom_name = next;
+        true
     }
 
     pub fn folder_override(&self, folder: Folder) -> Option<&str> {
@@ -132,6 +164,7 @@ impl Project {
         Self {
             id: GLOBAL_ID.to_string(),
             name: "Global".to_string(),
+            custom_name: None,
             path: dirs::home_dir().unwrap_or_default(),
             use_worktree: None,
             skill_args: BTreeMap::new(),
@@ -192,6 +225,24 @@ mod folder_tests {
         assert_eq!(docs.resolve(Some("../a"), "b"), "b");
         assert_eq!(docs.resolve(Some("."), "/b"), "docs");
         assert_eq!(Folder::Issues.resolve(None, ""), "issues");
+    }
+
+    #[test]
+    fn custom_name_is_cleaned_and_reset_by_blank_or_the_folder_name() {
+        let mut p = Project::from_path(PathBuf::from("api"));
+        assert_eq!(p.display_name(), "api");
+        assert!(p.set_custom_name("  My \r\n\n API  "));
+        assert_eq!(p.display_name(), "My API");
+        assert_eq!(p.name, "api");
+        assert!(!p.set_custom_name("My API"));
+        for reset in ["", " \n ", " api "] {
+            p.set_custom_name("x");
+            assert!(p.set_custom_name(reset), "{reset:?}");
+            assert_eq!(p.custom_name, None, "{reset:?}");
+        }
+        let mut global = Project::global();
+        assert!(!global.set_custom_name("Home"));
+        assert_eq!(global.display_name(), "Global");
     }
 
     #[test]

@@ -254,6 +254,17 @@ impl ProjectsStore {
         cx.notify();
     }
 
+    pub fn set_custom_name(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if project.set_custom_name(name) {
+            self.save();
+            self.revision += 1;
+            cx.notify();
+        }
+    }
+
     /// Remember (or with `None` forget) whether new sessions of a project use a worktree.
     pub fn set_use_worktree(&mut self, id: &str, value: Option<bool>, cx: &mut Context<Self>) {
         let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {

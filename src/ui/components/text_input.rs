@@ -15,6 +15,7 @@ use gpui::{
     div, fill, point, px, relative, size,
 };
 
+use crate::model::single_line;
 use crate::ui::theme;
 
 pub enum TextInputEvent {
@@ -41,6 +42,7 @@ pub struct TextInput {
     last_activity: Instant,
     /// A repaint is already scheduled for the next blink toggle.
     blink_pending: bool,
+    join_lines: bool,
 }
 
 const BLINK_HALF_PERIOD: Duration = Duration::from_millis(530);
@@ -61,7 +63,13 @@ impl TextInput {
             dragging: false,
             last_activity: Instant::now(),
             blink_pending: false,
+            join_lines: false,
         }
+    }
+
+    pub fn joining_lines(mut self) -> Self {
+        self.join_lines = true;
+        self
     }
 
     /// Replace the hint shown while empty. Does not notify: call it from the owner's `render`.
@@ -153,7 +161,13 @@ impl TextInput {
     }
 
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        // Single line: drop control characters and newlines.
+        let joined;
+        let text = if self.join_lines && text.contains(['\r', '\n']) {
+            joined = single_line(text);
+            joined.as_str()
+        } else {
+            text
+        };
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         if clean.is_empty() {
             return;

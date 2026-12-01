@@ -6,6 +6,7 @@ pub mod confirm;
 pub mod editor;
 pub mod icons;
 pub mod pages;
+pub mod project_rename;
 pub mod selection;
 pub mod shell;
 pub mod terminal;

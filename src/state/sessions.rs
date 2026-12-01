@@ -343,8 +343,8 @@ impl SessionsStore {
             .count()
             + 1;
         let name = match &worktree {
-            Some(_) => format!("{} #{n} (worktree)", project.name),
-            None => format!("{} #{n}", project.name),
+            Some(_) => format!("{} #{n} (worktree)", project.display_name()),
+            None => format!("{} #{n}", project.display_name()),
         };
         let exit_id = id.clone();
         let exit_sub = cx.subscribe(&terminal, move |this, _, _: &TerminalExited, cx| {
@@ -555,7 +555,7 @@ impl SessionsStore {
                         .projects
                         .read(cx)
                         .get(&s.project_id)
-                        .map(|p| p.name.clone())
+                        .map(|p| p.display_name().to_string())
                 })
                 .unwrap_or_default();
             let body = if project.is_empty() {
@@ -624,7 +624,10 @@ pub fn begin_new_input(project_id: &str, input: Option<String>, cx: &mut App) {
     }
     let options = ConfirmOptions::new(
         t("sessions.new"),
-        t_args("sessions.ask_worktree.body", &[("project", &project.name)]),
+        t_args(
+            "sessions.ask_worktree.body",
+            &[("project", project.display_name())],
+        ),
     )
     .labels(
         t("sessions.ask_worktree.worktree"),
@@ -807,6 +810,7 @@ fn self_project(clone_dir: PathBuf) -> Project {
     Project {
         id: SELF_PROJECT_ID.to_string(),
         name: SELF_PROJECT_NAME.to_string(),
+        custom_name: None,
         path: clone_dir,
         use_worktree: Some(true),
         skill_args: Default::default(),
