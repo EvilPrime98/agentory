@@ -33,6 +33,7 @@ use crate::ui::pages::settings::SettingsPage;
 use crate::ui::pages::skill_editor::SkillEditorPage;
 use crate::ui::pages::skills::SkillsPage;
 use crate::ui::pages::workflows::WorkflowsPage;
+use crate::ui::project_rename::{self, ProjectRename};
 use crate::ui::shell::header::header;
 use crate::ui::shell::sidebar::Sidebar;
 use crate::ui::shell::usage_pill::UsagePill;
@@ -175,6 +176,7 @@ pub struct AppRoot {
     toasts: Entity<ToastHost>,
     confirm: Entity<ConfirmHost>,
     command_editor: Entity<CommandEditor>,
+    project_rename: Entity<ProjectRename>,
     page: Page,
     _page_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -202,6 +204,7 @@ impl AppRoot {
         let toasts = toast::init(cx);
         let confirm = confirm::init(cx);
         let command_editor = command_editor::init(cx);
+        let project_rename = project_rename::init(cx);
         cx.set_global(stores.clone());
         crate::state::dispatch::watch(stores.clone(), cx);
 
@@ -272,6 +275,7 @@ impl AppRoot {
             toasts,
             confirm,
             command_editor,
+            project_rename,
             page: Page::Sessions(cx.new(|cx| SessionsPage::new(cx.global::<Stores>().clone(), cx))),
             _page_subs: Vec::new(),
             _subs: subs,
@@ -803,6 +807,7 @@ impl Render for AppRoot {
             )
             .child(self.toasts.clone())
             .child(self.command_editor.clone())
+            .child(self.project_rename.clone())
             .child(self.confirm.clone())
             .when(self.loading, |s| {
                 s.child(app_loader(t("app.checking_tools")))

@@ -126,7 +126,7 @@ impl CommandEditor {
     }
 }
 
-fn field(label: SharedString, input: Entity<TextInput>) -> gpui::Div {
+pub(super) fn field(label: SharedString, input: Entity<TextInput>) -> gpui::Div {
     div()
         .flex()
         .flex_col()

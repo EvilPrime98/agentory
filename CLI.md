@@ -7,6 +7,7 @@ agentory settings <command>
 agentory workflow <command>
 agentory graphify <command>
 agentory commands <command>
+agentory project <command>
 agentory tasks <command>
 ```
 
@@ -202,6 +203,25 @@ agentory commands add "Dev server" --command "npm run dev" --shell pwsh
 agentory commands set dev-server --clear-shell
 agentory commands shell git-bash
 agentory commands rm dev-server --yes
+```
+
+## `agentory project`
+
+Read or change the name Agentory shows for a project. The folder and its worktrees are not renamed. The project is the registered project containing the current directory; `--project PATH` overrides. Global cannot be renamed.
+
+| Command | Does |
+| --- | --- |
+| `agentory project name` | Print the name shown: the custom name, else the folder name |
+| `agentory project name NAME` | Set a custom name |
+| `agentory project name --clear` | Go back to the folder name |
+
+Surrounding spaces are trimmed and line breaks become spaces. A blank name, or the folder name, removes the custom name. Open sessions keep their names.
+
+JSON output, for all three: `{"name", "folderName"}`. Errors (all exit `2`): `not_registered`, `usage`.
+
+```sh
+agentory project name "My API"
+agentory project name --clear --project ~/code/my-app
 ```
 
 ## `agentory tasks`

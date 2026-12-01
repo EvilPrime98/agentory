@@ -28,6 +28,7 @@ use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::icons::{Icon, icon};
+use crate::ui::project_rename;
 use crate::ui::theme;
 
 const REPO_URL: &str = "https://github.com/EvilPrime98/agentory";
@@ -555,9 +556,11 @@ impl Sidebar {
             .projects
             .read(cx)
             .get(&id)
-            .map(|p| p.name.clone())
+            .map(|p| p.display_name().to_string())
             .unwrap_or_default()
             .into();
+        let rename_id = id.clone();
+        let projects = self.stores.projects.clone();
         let this = cx.entity();
         let close = this.clone();
         let focus_this = this.clone();
@@ -597,6 +600,18 @@ impl Sidebar {
                     .into(),
                     on_click: std::rc::Rc::new(move |_, cx| {
                         this.update(cx, |this, cx| this.toggle_isolate(&id, cx));
+                    }),
+                },
+                MenuItem {
+                    id: "project-menu-rename".into(),
+                    disabled: false,
+                    icon: Icon::Pencil,
+                    label: t("sidebar.rename").into(),
+                    on_click: std::rc::Rc::new(move |_, cx| {
+                        let project = projects.read(cx).get(&rename_id).cloned();
+                        if let Some(project) = project {
+                            project_rename::open(&project, cx);
+                        }
                     }),
                 },
             ],
@@ -1041,11 +1056,12 @@ impl Sidebar {
         let fold = self.folds.get(&project.id).copied();
         let name_matches = query.is_empty()
             || if project.is_global() {
-                t("sidebar.global").to_lowercase()
+                t("sidebar.global").to_lowercase().contains(query)
             } else {
-                project.name.to_lowercase()
-            }
-            .contains(query);
+                [project.display_name(), &project.name]
+                    .iter()
+                    .any(|n| n.to_lowercase().contains(query))
+            };
         let keep = |name: &str| name_matches || name.to_lowercase().contains(query);
         let sessions: Vec<_> = self
             .stores
@@ -1106,7 +1122,7 @@ impl Sidebar {
         let display_name = if is_global {
             t("sidebar.global").to_string()
         } else {
-            project.name.clone()
+            project.display_name().to_string()
         };
         let compact = self.compact;
         let hidden = self
