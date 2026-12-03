@@ -1,7 +1,7 @@
 //! Claude Code sessions: one PTY-backed terminal each, grouped by project, with a status fed by
 //! the hooks (see `platform::status`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
@@ -9,6 +9,7 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use crate::app::AppRoot;
 use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
+use crate::backend::transcripts;
 use crate::i18n::{t, t_args};
 use crate::model::{Project, SessionStatus, new_id};
 use crate::platform::pty::{self, SpawnSpec};
@@ -73,6 +74,37 @@ fn clean_title(raw: &str) -> Option<String> {
     })
 }
 
+fn tagged_name(name: String, worktree: bool, bare: bool) -> String {
+    if worktree {
+        format!("{name} (worktree)")
+    } else if bare {
+        format!("{name} ({})", t("sessions.bare.tag"))
+    } else {
+        name
+    }
+}
+
+fn bare_args(system_prompt: &Path, prefs: &Prefs) -> Vec<String> {
+    let mut args = vec![
+        "--tools=".to_string(),
+        "--strict-mcp-config".to_string(),
+        "--setting-sources=".to_string(),
+        "--system-prompt-file".to_string(),
+        system_prompt.to_string_lossy().into_owned(),
+    ];
+    for (flag, value) in [
+        ("--model", &prefs.bare_model),
+        ("--effort", &prefs.bare_effort),
+    ] {
+        let value = value.trim();
+        if !value.is_empty() {
+            args.push(flag.to_string());
+            args.push(value.to_string());
+        }
+    }
+    args
+}
+
 /// Project id of the "Modify Agentory" sessions. It matches no entry of the projects store, so
 /// those sessions never show under a user project.
 pub const SELF_PROJECT_ID: &str = "agentory-self";
@@ -99,6 +131,7 @@ impl SessionKind {
 pub struct Session {
     pub id: String,
     pub kind: SessionKind,
+    pub bare: bool,
     pub project_id: String,
     pub name: String,
     pub cwd: PathBuf,
@@ -256,10 +289,9 @@ impl SessionsStore {
         input: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.start_resuming(project, id, worktree, kind, prefs, input, None, cx)
+        self.start_resuming(project, id, worktree, kind, prefs, input, None, false, cx)
     }
 
-    /// `start`, optionally resuming Claude session `resume_id` (`claude --resume <id>`).
     #[allow(clippy::too_many_arguments)]
     pub fn start_resuming(
         &mut self,
@@ -270,6 +302,7 @@ impl SessionsStore {
         prefs: &Prefs,
         input: Option<String>,
         resume_id: Option<String>,
+        bare: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let cwd = worktree
@@ -286,13 +319,21 @@ impl SessionsStore {
                     prefs.program()
                 )
             })?;
-            let settings = status::write_settings(&id)
+            let settings = status::write_settings(&id, bare)
                 .map_err(|e| format!("could not write the hook settings: {e}"))?;
             let mut args = vec![
                 "--settings".to_string(),
                 settings.to_string_lossy().into_owned(),
             ];
-            if prefs.claude_command.trim().is_empty() {
+            if bare {
+                let prompt = status::write_system_prompt(&id, &prefs.bare_system_prompt)
+                    .map_err(|e| format!("could not write the system prompt: {e}"))?;
+                args.extend(bare_args(&prompt, prefs));
+                if resume_id.is_none() {
+                    transcripts::mark_bare(&claude_id)
+                        .map_err(|e| format!("could not remember the bare session: {e}"))?;
+                }
+            } else if prefs.claude_command.trim().is_empty() {
                 args.push("--append-system-prompt".to_string());
                 args.push(crate::cli::AGENT_PROMPT.to_string());
             }
@@ -339,13 +380,14 @@ impl SessionsStore {
 
         let n = self
             .for_project(&project.id)
-            .filter(|s| s.kind == kind)
+            .filter(|s| s.kind == kind && s.bare == bare)
             .count()
             + 1;
-        let name = match &worktree {
-            Some(_) => format!("{} #{n} (worktree)", project.display_name()),
-            None => format!("{} #{n}", project.display_name()),
-        };
+        let name = tagged_name(
+            format!("{} #{n}", project.display_name()),
+            worktree.is_some(),
+            bare,
+        );
         let exit_id = id.clone();
         let exit_sub = cx.subscribe(&terminal, move |this, _, _: &TerminalExited, cx| {
             this.set_status(&exit_id, SessionStatus::Exited, cx);
@@ -357,6 +399,7 @@ impl SessionsStore {
         self.items.push(Session {
             id: id.clone(),
             kind,
+            bare,
             project_id: project.id.clone(),
             name,
             cwd,
@@ -431,6 +474,7 @@ impl SessionsStore {
         self.items.push(Session {
             id: id.clone(),
             kind: SessionKind::Shell,
+            bare: false,
             project_id: project.id.clone(),
             name: shell.label.to_string(),
             cwd,
@@ -489,11 +533,7 @@ impl SessionsStore {
         let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
             return;
         };
-        let name = if s.worktree.is_some() {
-            format!("{title} (worktree)")
-        } else {
-            title
-        };
+        let name = tagged_name(title, s.worktree.is_some(), s.bare);
         if s.name != name {
             s.name = name;
             self.revision += 1;
@@ -655,6 +695,14 @@ pub fn begin_new_with(project_id: &str, worktree: bool, cx: &mut App) {
     launch(stores, project, worktree, None, cx);
 }
 
+pub fn begin_bare(project_id: &str, cx: &mut App) {
+    let stores = cx.global::<Stores>().clone();
+    let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
+        return;
+    };
+    spawn_session(&stores, &project, new_id("s"), None, None, true, cx);
+}
+
 /// Resume Claude session `resume_id` in `cwd` as a new agent session, or focus the one already
 /// running it. Registered projects are matched by folder; otherwise the session joins `fallback_id`.
 /// Returns whether a session is now active.
@@ -677,7 +725,7 @@ pub fn resume(resume_id: &str, cwd: PathBuf, fallback_id: &str, cx: &mut App) ->
         let by_path = projects
             .items
             .iter()
-            .find(|p| crate::backend::transcripts::same_dir(&p.path, &cwd));
+            .find(|p| transcripts::same_dir(&p.path, &cwd));
         by_path.cloned().or_else(|| {
             projects.get(fallback_id).map(|p| Project {
                 path: cwd.clone(),
@@ -696,6 +744,7 @@ pub fn resume(resume_id: &str, cwd: PathBuf, fallback_id: &str, cx: &mut App) ->
             &prefs,
             None,
             Some(resume_id.to_string()),
+            transcripts::is_bare(resume_id),
             cx,
         )
     });
@@ -939,7 +988,7 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
 fn launch(stores: Stores, project: Project, worktree: bool, input: Option<String>, cx: &mut App) {
     let id = new_id("s");
     if !worktree {
-        spawn_session(&stores, &project, id, None, input, cx);
+        spawn_session(&stores, &project, id, None, input, false, cx);
         return;
     }
     toast::success(cx, t("sessions.worktree.creating"));
@@ -957,7 +1006,7 @@ fn launch(stores: Stores, project: Project, worktree: bool, input: Option<String
         })
         .await;
         cx.update(|cx| match result {
-            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, cx),
+            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, false, cx),
             Err(e) => toast::error(
                 cx,
                 t_args("sessions.worktree.failed", &[("error", &e.to_string())]),
@@ -973,11 +1022,13 @@ fn spawn_session(
     id: String,
     worktree: Option<Worktree>,
     input: Option<String>,
+    bare: bool,
     cx: &mut App,
 ) {
     let prefs = stores.prefs.read(cx).prefs.clone();
     let result = stores.sessions.update(cx, |s, cx| {
-        s.start(project, id, worktree, SessionKind::Agent, &prefs, input, cx)
+        let kind = SessionKind::Agent;
+        s.start_resuming(project, id, worktree, kind, &prefs, input, None, bare, cx)
     });
     if let Err(e) = result {
         tracing::error!("could not start a session: {e}");
@@ -1047,6 +1098,26 @@ mod tests {
             !MODIFY_PROMPT.contains('\r'),
             "a CR would submit the prompt"
         );
+    }
+
+    #[test]
+    fn bare_args_strip_tools_and_settings() {
+        let mut prefs = Prefs::default();
+        let args = bare_args(Path::new("p.txt"), &prefs);
+        assert_eq!(
+            args,
+            [
+                "--tools=",
+                "--strict-mcp-config",
+                "--setting-sources=",
+                "--system-prompt-file",
+                "p.txt"
+            ]
+        );
+        prefs.bare_model = " sonnet ".into();
+        prefs.bare_effort = "low".into();
+        let args = bare_args(Path::new("p.txt"), &prefs);
+        assert_eq!(args[5..], ["--model", "sonnet", "--effort", "low"]);
     }
 
     #[test]

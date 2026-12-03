@@ -20,6 +20,7 @@ use crate::ui::app_loader::app_loader;
 use crate::ui::command_editor::{self, CommandEditor};
 use crate::ui::confirm::{self, ConfirmHost, ConfirmOptions};
 use crate::ui::pages::claude_settings::ClaudeSettingsPage;
+use crate::ui::pages::context::ContextPage;
 use crate::ui::pages::doc_preview::DocPreviewPage;
 use crate::ui::pages::docs::DocsPage;
 use crate::ui::pages::git::GitPage;
@@ -89,6 +90,7 @@ enum Page {
     Git(Entity<GitPage>),
     Github(Entity<GithubPage>),
     SessionHistory(Entity<SessionHistoryPage>),
+    Context(Entity<ContextPage>),
     SkillEditor(Entity<SkillEditorPage>),
     Review(Entity<ReviewPage>),
     Workflows(Entity<WorkflowsPage>),
@@ -247,7 +249,8 @@ impl AppRoot {
                 | Route::Workflows(id)
                 | Route::Graphify(id)
                 | Route::Office(id)
-                | Route::SessionHistory(id) = this.history.current()
+                | Route::SessionHistory(id)
+                | Route::Context(id, _) = this.history.current()
                     && this.stores.projects.read(cx).get(id).is_none()
                 {
                     this.history.back_or_home();
@@ -563,6 +566,22 @@ impl AppRoot {
                 ));
                 Page::SessionHistory(page)
             }
+            Route::Context(id, session_id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page =
+                    cx.new(|cx| ContextPage::new(self.stores.clone(), id, session_id, window, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
+                ));
+                Page::Context(page)
+            }
             Route::SkillEditor(id, name) => {
                 self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
                 self.sync_skills_project(cx);
@@ -705,6 +724,7 @@ impl Render for AppRoot {
             Page::Git(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Github(page) => AnyView::from(page.clone()).into_any_element(),
             Page::SessionHistory(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Context(page) => AnyView::from(page.clone()).into_any_element(),
             Page::SkillEditor(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Review(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Workflows(page) => AnyView::from(page.clone()).into_any_element(),

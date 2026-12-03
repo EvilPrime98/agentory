@@ -42,6 +42,9 @@ pub fn shim_dir() -> Option<std::path::PathBuf> {
 
 pub fn run(args: &[String]) -> Option<i32> {
     let area = args.first().map(String::as_str)?;
+    if area == "bare-hook" {
+        return Some(bare_hook());
+    }
     if !matches!(
         area,
         "settings" | "workflow" | "graphify" | "commands" | "project" | "tasks"
@@ -89,6 +92,22 @@ pub fn run(args: &[String]) -> Option<i32> {
             }
         }
     })
+}
+
+fn bare_hook() -> i32 {
+    let marked = serde_json::from_reader::<_, Value>(std::io::stdin().lock())
+        .map_err(std::io::Error::other)
+        .and_then(|input| {
+            let id = input["session_id"].as_str().unwrap_or_default();
+            crate::backend::transcripts::mark_bare(id)
+        });
+    match marked {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("agentory bare-hook: {e}");
+            EXIT_FAILURE
+        }
+    }
 }
 
 fn take_flag(args: &mut Vec<&str>, flag: &str) -> bool {

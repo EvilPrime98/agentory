@@ -3,6 +3,7 @@
 
 pub mod claude_settings;
 pub mod completions;
+pub mod context;
 pub mod gh;
 pub mod git;
 pub mod graphify;
