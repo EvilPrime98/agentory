@@ -19,6 +19,7 @@ use crate::state::sessions;
 use crate::ui::chat::ChatView;
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::segmented::segmented;
+use crate::ui::components::spinner::spinner;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
 
@@ -349,6 +350,7 @@ fn mic_button(stores: &Stores, session_id: &str, cx: &Context<SessionsPage>) -> 
     let active = !matches!(phase, Phase::Idle);
     let installed = speech.installed;
     let downloading = speech.download.is_some();
+    let loading_model = installed && !downloading && matches!(phase, Phase::Loading);
     let stores = stores.clone();
     let id = session_id.to_string();
     div()
@@ -381,7 +383,13 @@ fn mic_button(stores: &Stores, session_id: &str, cx: &Context<SessionsPage>) -> 
                 }
             });
         })
-        .child(icon(Icon::Mic, px(14.0)).text_color(color))
+        .child(if loading_model {
+            spinner("session-mic-spinner").into_any_element()
+        } else {
+            icon(Icon::Mic, px(14.0))
+                .text_color(color)
+                .into_any_element()
+        })
         .child(label)
         .into_any_element()
 }

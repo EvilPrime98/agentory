@@ -17,6 +17,7 @@ use crate::state::Stores;
 use crate::state::review::{Failure, Run, RunPhase, STAGES, StageState};
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::scrollbar::Scrollbar;
+use crate::ui::components::spinner::spinner_line;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::theme;
 
@@ -366,9 +367,8 @@ impl Render for ReviewPage {
 
         let body: Vec<AnyElement> = match &self.load {
             Load::Loading => vec![
-                div()
+                spinner_line("review-spinner", t("review.loading"))
                     .text_color(theme::text_muted())
-                    .child(t("review.loading"))
                     .into_any_element(),
             ],
             Load::Gone if ready => Vec::new(),

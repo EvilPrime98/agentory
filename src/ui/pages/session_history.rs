@@ -16,6 +16,7 @@ use crate::state::Stores;
 use crate::state::sessions;
 use crate::ui::components::button::small_button;
 use crate::ui::components::scrollbar::Scrollbar;
+use crate::ui::components::spinner::spinner_line;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -489,9 +490,10 @@ impl Render for SessionHistoryPage {
                                     .text_size(px(12.0))
                                     .text_color(theme::text_muted())
                                     .child(if self.loading {
-                                        t("history.loading")
+                                        spinner_line("history-spinner", t("history.loading"))
+                                            .into_any_element()
                                     } else {
-                                        t("history.empty")
+                                        t("history.empty").into_any_element()
                                     }),
                             )
                         }),

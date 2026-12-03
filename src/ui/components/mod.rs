@@ -9,6 +9,7 @@ pub mod scrollbar;
 pub mod segmented;
 pub mod selectable;
 pub mod smooth_scroll;
+pub mod spinner;
 pub mod text_area;
 pub mod text_input;
 pub mod tooltip;

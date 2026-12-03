@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -22,6 +23,7 @@ use crate::runtime;
 use crate::state::{Stores, sessions};
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::scrollbar::Scrollbar;
+use crate::ui::components::spinner::spinner;
 use crate::ui::components::text_area::TextArea;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::confirm::{self, ConfirmOptions};
@@ -43,7 +45,7 @@ enum PrView {
     Checks,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Picker {
     Labels,
     Assignees,
@@ -92,6 +94,7 @@ pub struct GithubPage {
     picker: Option<Picker>,
     repo_labels: Vec<String>,
     repo_users: Vec<String>,
+    loading_pickers: HashSet<Picker>,
     creating: bool,
     new_title: Entity<TextInput>,
     new_body: Entity<TextArea>,
@@ -121,6 +124,10 @@ fn state_label(state: &str, draft: bool) -> String {
         "MERGED" => "github.state.merged",
         _ => "github.state.closed",
     })
+}
+
+fn spinner_note(id: &'static str) -> AnyElement {
+    div().mt(px(6.0)).child(spinner(id)).into_any_element()
 }
 
 fn day(iso: &str) -> &str {
@@ -201,6 +208,7 @@ impl GithubPage {
             picker: None,
             repo_labels: Vec::new(),
             repo_users: Vec::new(),
+            loading_pickers: HashSet::new(),
             creating: false,
             new_title,
             new_body,
@@ -505,7 +513,10 @@ impl GithubPage {
             Picker::Labels => !self.repo_labels.is_empty(),
             Picker::Assignees => !self.repo_users.is_empty(),
         };
-        if !loaded && let Some(dir) = self.dir(cx) {
+        if !loaded
+            && let Some(dir) = self.dir(cx)
+            && self.loading_pickers.insert(picker)
+        {
             cx.spawn(async move |this, cx| {
                 let result = runtime::run(async move {
                     match picker {
@@ -515,6 +526,7 @@ impl GithubPage {
                 })
                 .await;
                 this.update(cx, |this, cx| {
+                    this.loading_pickers.remove(&picker);
                     match result {
                         Ok(v) => match picker {
                             Picker::Labels => this.repo_labels = v,
@@ -1173,7 +1185,7 @@ impl GithubPage {
                 muted_note(t_args("github.read_failed", &[("error", e)]).into()).into_any_element(),
             );
         } else if self.list_loading && empty {
-            rows.push(muted_note(t("github.loading").into()).into_any_element());
+            rows.push(spinner_note("github-list-spinner"));
         } else if empty {
             rows.push(
                 muted_note(
@@ -1229,12 +1241,21 @@ impl GithubPage {
             .bg(theme::bg_app())
     }
 
-    fn placeholder(text: String) -> AnyElement {
+    fn placeholder(content: impl IntoElement) -> AnyElement {
         Self::panel()
             .items_center()
             .justify_center()
-            .child(muted_note(text.into()))
+            .child(content)
             .into_any_element()
+    }
+
+    fn detail_placeholder(&self, spinner_id: &'static str) -> AnyElement {
+        match &self.detail_error {
+            Some(e) => Self::placeholder(muted_note(
+                t_args("github.read_failed", &[("error", e)]).into(),
+            )),
+            None => Self::placeholder(spinner(spinner_id)),
+        }
     }
 
     fn create_form(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1517,10 +1538,7 @@ impl GithubPage {
 
     fn pr_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(pr) = &self.pr_detail else {
-            return Self::placeholder(match &self.detail_error {
-                Some(e) => t_args("github.read_failed", &[("error", e)]),
-                None => t("github.loading"),
-            });
+            return self.detail_placeholder("github-pr-spinner");
         };
         let number = pr.number;
         let open = pr.state == "OPEN";
@@ -1781,7 +1799,11 @@ impl GithubPage {
                 .flex_none()
                 .gap(px(6.0))
                 .when(options.is_empty(), |s| {
-                    s.child(muted_note(t("github.loading").into()))
+                    s.child(if self.loading_pickers.contains(&picker) {
+                        spinner_note("github-picker-spinner")
+                    } else {
+                        muted_note(t("github.nothing_to_pick").into()).into_any_element()
+                    })
                 })
                 .children(chips)
                 .into_any_element(),
@@ -1808,10 +1830,7 @@ impl GithubPage {
 
     fn issue_detail_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(issue) = &self.issue_detail else {
-            return Self::placeholder(match &self.detail_error {
-                Some(e) => t_args("github.read_failed", &[("error", e)]),
-                None => t("github.loading"),
-            });
+            return self.detail_placeholder("github-issue-spinner");
         };
         let number = issue.number;
         let actions = vec![
@@ -1875,8 +1894,8 @@ impl GithubPage {
         match self.tab {
             Tab::Prs if self.pr.is_some() => self.pr_detail_pane(window, cx),
             Tab::Issues if self.issue.is_some() => self.issue_detail_pane(cx),
-            Tab::Prs => Self::placeholder(t("github.select.pr")),
-            Tab::Issues => Self::placeholder(t("github.select.issue")),
+            Tab::Prs => Self::placeholder(muted_note(t("github.select.pr").into())),
+            Tab::Issues => Self::placeholder(muted_note(t("github.select.issue").into())),
         }
     }
 
@@ -1894,7 +1913,7 @@ impl Render for GithubPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = self.setup == Some(Setup::Ready);
         let body: AnyElement = match &self.setup {
-            None => muted_note(t("github.loading").into()).into_any_element(),
+            None => spinner_note("github-setup-spinner"),
             Some(Setup::Ready) => div()
                 .flex()
                 .flex_1()

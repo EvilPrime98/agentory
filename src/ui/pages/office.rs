@@ -31,6 +31,7 @@ use crate::state::sessions::SessionKind;
 use crate::state::{Stores, sessions};
 use crate::ui::components::button::{ButtonVariant, button};
 use crate::ui::components::scrollbar::Scrollbar;
+use crate::ui::components::spinner::spinner;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::shell::sidebar::status_color;
 use crate::ui::{theme, toast};
@@ -1012,7 +1013,14 @@ impl OfficePage {
             .overflow_y_scroll()
             .child(heading("office.foreman.pick_issue"));
         match &self.issues {
-            None => list = list.child(note("office.foreman.loading")),
+            None => {
+                list = list.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .child(spinner("foreman-issues-spinner")),
+                );
+            }
             Some(issues) if issues.is_empty() => {
                 list = list.child(note("office.foreman.no_issues"));
             }
@@ -1249,7 +1257,7 @@ impl OfficePage {
                         .into_any_element()
                 })
                 .collect(),
-            _ => vec![text(t("office.foreman.loading")).into_any_element()],
+            _ => vec![div().child(spinner("task-diff-spinner")).into_any_element()],
         };
         let list = div()
             .id("task-review")
