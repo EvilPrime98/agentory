@@ -1,7 +1,7 @@
 //! Session history page: a grid of previous Claude Code sessions read from Claude's own
 //! transcripts. Clicking a card resumes that session in a new Agentory session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
@@ -26,6 +26,7 @@ const CHUNK: usize = 24;
 const PAGE_SIZE: usize = 15;
 const AGE_W: f32 = 130.0;
 const COUNT_W: f32 = 100.0;
+const CONTEXT_W: f32 = 84.0;
 
 pub struct SessionHistoryPage {
     scrollbar: Scrollbar,
@@ -34,6 +35,7 @@ pub struct SessionHistoryPage {
     sessions: Vec<SessionMeta>,
     /// Titles given in Agentory (session id → title).
     titles: HashMap<String, String>,
+    bare: HashSet<String>,
     loading: bool,
     /// Zero-based page of the grid.
     page: usize,
@@ -66,7 +68,7 @@ fn cell(text: String, width: f32) -> impl IntoElement {
         .child(text)
 }
 
-fn age_label(modified_ms: i64) -> String {
+pub(crate) fn age_label(modified_ms: i64) -> String {
     match transcripts::age(modified_ms, now_ms()) {
         ("now", _) => t("history.age.now"),
         (unit, n) => t_n(&format!("history.age.{unit}"), n as usize),
@@ -95,6 +97,7 @@ impl SessionHistoryPage {
             project_id,
             sessions: Vec::new(),
             titles: HashMap::new(),
+            bare: HashSet::new(),
             loading: false,
             page: 0,
             generation: 0,
@@ -114,6 +117,7 @@ impl SessionHistoryPage {
         self.sessions.clear();
         self.page = 0;
         self.titles = transcripts::read_titles();
+        self.bare = transcripts::bare_ids();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -253,6 +257,8 @@ impl Render for SessionHistoryPage {
             let age = age_label(meta.modified_ms);
             let count = t_n("history.messages", meta.messages);
             let click_meta = meta.clone();
+            let context_id = meta.id.clone();
+            let bare = self.bare.contains(&meta.id);
 
             div()
                 .id(SharedString::from(format!("history-{}", meta.id)))
@@ -305,8 +311,37 @@ impl Render for SessionHistoryPage {
                         })
                         .into_any_element(),
                 })
+                .when(bare, |s| {
+                    s.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(theme::border_subtle())
+                            .text_size(px(11.0))
+                            .text_color(theme::text_muted())
+                            .child(t("sessions.bare.tag")),
+                    )
+                })
                 .child(cell(age, AGE_W))
                 .child(cell(count, COUNT_W))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .w(px(CONTEXT_W))
+                        .child(small_button(
+                            SharedString::from(format!("context-{}", meta.id)),
+                            t("context.title"),
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let route =
+                                    Route::Context(this.project_id.clone(), context_id.clone());
+                                cx.emit(Navigate(route));
+                            }),
+                        )),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("rename-{}", meta.id)))
@@ -345,7 +380,7 @@ impl Render for SessionHistoryPage {
                     .child(div().flex_1().min_w_0().child(t("history.col.title")))
                     .child(cell(t("history.col.updated"), AGE_W))
                     .child(cell(t("history.col.messages"), COUNT_W))
-                    // Room for the rename button below.
+                    .child(div().flex_none().w(px(CONTEXT_W)))
                     .child(div().flex_none().w(px(22.0))),
             )
             .children(rows);

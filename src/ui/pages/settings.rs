@@ -13,9 +13,10 @@ use crate::route::{GoBack, Navigate};
 use crate::shortcuts::{self, ShortcutError};
 use crate::state::Stores;
 use crate::state::prefs::{
-    AUTO_ENTER_STEP_MS, DEFAULT_DOC_PROMPT, DEFAULT_ISSUE_PROMPT, DEFAULT_WORKFLOW_TOOLS,
-    MAX_AUTO_ENTER_MS, MAX_FONT, MAX_VAD_SILENCE_MS, MAX_WORKERS, MIN_AUTO_ENTER_MS, MIN_FONT,
-    MIN_VAD_SILENCE_MS, MIN_WORKERS, SpeechLanguage, VAD_SILENCE_STEP_MS,
+    AUTO_ENTER_STEP_MS, BARE_EFFORTS, DEFAULT_DOC_PROMPT, DEFAULT_ISSUE_PROMPT,
+    DEFAULT_WORKFLOW_TOOLS, MAX_AUTO_ENTER_MS, MAX_FONT, MAX_VAD_SILENCE_MS, MAX_WORKERS,
+    MIN_AUTO_ENTER_MS, MIN_FONT, MIN_VAD_SILENCE_MS, MIN_WORKERS, SpeechLanguage,
+    VAD_SILENCE_STEP_MS,
 };
 use crate::state::prefs::{Prefs, SessionView};
 use crate::ui::components::button::{ButtonVariant, button, small_button};
@@ -66,16 +67,41 @@ impl SettingsTab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionsSection {
+    Behavior,
+    Prompts,
+    Bare,
+    Automation,
+}
+
+impl SessionsSection {
+    const ALL: [Self; 4] = [Self::Behavior, Self::Prompts, Self::Bare, Self::Automation];
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Behavior => "settings.sessions.group_behavior",
+            Self::Prompts => "settings.sessions.group_prompts",
+            Self::Bare => "settings.sessions.group_bare",
+            Self::Automation => "settings.sessions.group_automation",
+        }
+    }
+}
+
 pub struct SettingsPage {
     scrollbar: Scrollbar,
     stores: Stores,
     claude_input: Entity<TextInput>,
+    bare_model_input: Entity<TextInput>,
+    bare_prompt_input: Entity<TextArea>,
     doc_prompt_input: Entity<TextArea>,
     issue_prompt_input: Entity<TextArea>,
     tools_input: Entity<TextArea>,
     tab: SettingsTab,
+    sessions_section: SessionsSection,
     mic_open: bool,
     lang_open: bool,
+    effort_open: bool,
     mic_devices: Vec<String>,
     /// The shortcut row waiting for a key combo.
     capture: Option<Capture>,
@@ -106,15 +132,17 @@ struct Capture {
     _intercept: Subscription,
 }
 
+fn capitalize(word: &str) -> String {
+    let mut c = word.chars();
+    c.next().map_or(String::new(), |f| {
+        f.to_uppercase().chain(c).collect::<String>()
+    })
+}
+
 fn pretty_combo(combo: &str) -> String {
     combo
         .split('-')
-        .map(|part| {
-            let mut c = part.chars();
-            c.next().map_or(String::new(), |f| {
-                f.to_uppercase().chain(c).collect::<String>()
-            })
-        })
+        .map(capitalize)
         .collect::<Vec<_>>()
         .join(" + ")
 }
@@ -138,6 +166,7 @@ impl EventEmitter<GoBack> for SettingsPage {}
 
 const CONTROL_W: f32 = 280.0;
 const TOGGLE_W: f32 = 190.0;
+const SHORT_SELECT_W: f32 = 130.0;
 const FIELD_H: f32 = 32.0;
 const PROJECT_LIST_W: f32 = 220.0;
 const AREA_MAX_ROWS: usize = 8;
@@ -338,6 +367,11 @@ impl SettingsPage {
     pub fn new(stores: Stores, cx: &mut Context<Self>) -> Self {
         let initial = stores.prefs.read(cx).prefs.claude_command.clone();
         let claude_input = cx.new(|cx| TextInput::new("claude", cx).with_value(initial));
+        let initial = stores.prefs.read(cx).prefs.bare_model.clone();
+        let bare_model_input =
+            cx.new(|cx| TextInput::new(t("settings.bare.default"), cx).with_value(initial));
+        let initial = stores.prefs.read(cx).prefs.bare_system_prompt.clone();
+        let bare_prompt_input = prompt_area("", &initial, cx);
         let initial = stores.prefs.read(cx).prefs.doc_prompt.clone();
         let doc_prompt_input = prompt_area(DEFAULT_DOC_PROMPT, &initial, cx);
         let initial = stores.prefs.read(cx).prefs.issue_prompt.clone();
@@ -347,6 +381,7 @@ impl SettingsPage {
         let project_search = cx.new(|cx| TextInput::new(t("settings.projects.search"), cx));
         let subs = vec![
             cx.observe(&stores.prefs, |_, _, cx| cx.notify()),
+            cx.observe(&bare_prompt_input, |_, _, cx| cx.notify()),
             cx.observe(&doc_prompt_input, |_, _, cx| cx.notify()),
             cx.observe(&issue_prompt_input, |_, _, cx| cx.notify()),
             cx.observe(&tools_input, |_, _, cx| cx.notify()),
@@ -374,6 +409,22 @@ impl SettingsPage {
                     this.stores
                         .prefs
                         .update(cx, |p, cx| p.update(cx, |p| p.claude_command = value));
+                }
+            }),
+            cx.subscribe(&bare_model_input, |this, input, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed) {
+                    let value = input.read(cx).value().to_string();
+                    this.stores
+                        .prefs
+                        .update(cx, |p, cx| p.update(cx, |p| p.bare_model = value));
+                }
+            }),
+            cx.subscribe(&bare_prompt_input, |this, input, ev: &TextAreaEvent, cx| {
+                if matches!(ev, TextAreaEvent::Changed) {
+                    let value = input.read(cx).value().to_string();
+                    this.stores
+                        .prefs
+                        .update(cx, |p, cx| p.update(cx, |p| p.bare_system_prompt = value));
                 }
             }),
             cx.subscribe(&tools_input, |this, input, ev: &TextAreaEvent, cx| {
@@ -409,12 +460,16 @@ impl SettingsPage {
             scrollbar: Scrollbar::new(),
             stores,
             claude_input,
+            bare_model_input,
+            bare_prompt_input,
             doc_prompt_input,
             issue_prompt_input,
             tools_input,
             tab: SettingsTab::General,
+            sessions_section: SessionsSection::Behavior,
             mic_open: false,
             lang_open: false,
+            effort_open: false,
             mic_devices: Vec::new(),
             capture: None,
             shortcut_error: None,
@@ -548,7 +603,7 @@ impl SettingsPage {
         .into_any_element()
     }
 
-    fn sessions_tab(&self, prefs: &crate::state::prefs::Prefs, cx: &gpui::App) -> AnyElement {
+    fn sessions_tab(&self, prefs: &crate::state::prefs::Prefs, cx: &Context<Self>) -> AnyElement {
         let stores = self.stores.clone();
         let set = move |change: fn(&mut crate::state::prefs::Prefs, bool)| {
             let stores = stores.clone();
@@ -559,103 +614,191 @@ impl SettingsPage {
             }
         };
 
+        let effort_stores = self.stores.clone();
+        let effort = BARE_EFFORTS
+            .iter()
+            .position(|v| *v == prefs.bare_effort)
+            .unwrap_or(0);
         let view_stores = self.stores.clone();
         let default_view = prefs.default_view;
-        let col = div().flex().flex_col().gap(px(16.0)).child(list(vec![
-            setting_row(
-                t("settings.sessions.view_title"),
-                Some(t("settings.sessions.view_hint").into()),
-                segmented(
-                    "pref-view",
-                    SessionView::ALL
-                        .iter()
-                        .map(|v| t(v.label_key()).into())
-                        .collect(),
-                    SessionView::ALL
-                        .iter()
-                        .position(|v| *v == default_view)
-                        .unwrap_or(0),
-                    move |i, _, cx| {
-                        view_stores.prefs.update(cx, |p, cx| {
-                            p.update(cx, |p| p.default_view = SessionView::ALL[i])
-                        });
-                    },
+        let section = self.sessions_section;
+        let page = cx.entity();
+        let effort_page = page.clone();
+        let toggle_effort_page = page.clone();
+        let section_bar = segmented(
+            "sessions-section",
+            SessionsSection::ALL
+                .iter()
+                .map(|v| t(v.label_key()).into())
+                .collect(),
+            SessionsSection::ALL
+                .iter()
+                .position(|v| *v == section)
+                .unwrap_or(0),
+            move |i, _, cx| {
+                page.update(cx, |page, cx| {
+                    page.sessions_section = SessionsSection::ALL[i];
+                    page.effort_open = false;
+                    cx.notify();
+                });
+            },
+        );
+        let rows = match section {
+            SessionsSection::Behavior => vec![
+                setting_row(
+                    t("settings.sessions.view_title"),
+                    Some(t("settings.sessions.view_hint").into()),
+                    segmented(
+                        "pref-view",
+                        SessionView::ALL
+                            .iter()
+                            .map(|v| t(v.label_key()).into())
+                            .collect(),
+                        SessionView::ALL
+                            .iter()
+                            .position(|v| *v == default_view)
+                            .unwrap_or(0),
+                        move |i, _, cx| {
+                            view_stores.prefs.update(cx, |p, cx| {
+                                p.update(cx, |p| p.default_view = SessionView::ALL[i])
+                            });
+                        },
+                    )
+                    .w_full(),
+                ),
+                checkbox(
+                    "pref-worktree",
+                    t("settings.sessions.worktree"),
+                    prefs.ask_worktree,
+                    set(|p, v| p.ask_worktree = v),
                 )
-                .w_full(),
-            ),
-            checkbox(
-                "pref-worktree",
-                t("settings.sessions.worktree"),
-                prefs.ask_worktree,
-                set(|p, v| p.ask_worktree = v),
-            )
-            .into_any_element(),
-            wide_row(
-                t("settings.sessions.doc_prompt_title"),
-                Some(t("settings.sessions.doc_prompt").into()),
-                self.doc_prompt_input.clone(),
-                area_height(&self.doc_prompt_input, cx),
-                Some(
-                    checkbox(
-                        "pref-send-doc",
-                        t("settings.sessions.send_doc"),
-                        prefs.send_doc_prompt,
-                        set(|p, v| p.send_doc_prompt = v),
+                .into_any_element(),
+                checkbox(
+                    "pref-fullscreen",
+                    t("settings.sessions.fullscreen"),
+                    prefs.fullscreen_agents,
+                    set(|p, v| p.fullscreen_agents = v),
+                )
+                .into_any_element(),
+                checkbox(
+                    "pref-notify",
+                    t("settings.sessions.notify"),
+                    prefs.notifications,
+                    set(|p, v| p.notifications = v),
+                )
+                .into_any_element(),
+            ],
+            SessionsSection::Prompts => vec![
+                wide_row(
+                    t("settings.sessions.doc_prompt_title"),
+                    Some(t("settings.sessions.doc_prompt").into()),
+                    self.doc_prompt_input.clone(),
+                    area_height(&self.doc_prompt_input, cx),
+                    Some(
+                        checkbox(
+                            "pref-send-doc",
+                            t("settings.sessions.send_doc"),
+                            prefs.send_doc_prompt,
+                            set(|p, v| p.send_doc_prompt = v),
+                        )
+                        .into_any_element(),
+                    ),
+                ),
+                wide_row(
+                    t("settings.sessions.issue_prompt_title"),
+                    Some(t("settings.sessions.issue_prompt").into()),
+                    self.issue_prompt_input.clone(),
+                    area_height(&self.issue_prompt_input, cx),
+                    Some(
+                        checkbox(
+                            "pref-send-issue",
+                            t("settings.sessions.send_issue"),
+                            prefs.send_issue_prompt,
+                            set(|p, v| p.send_issue_prompt = v),
+                        )
+                        .into_any_element(),
+                    ),
+                ),
+            ],
+            SessionsSection::Bare => vec![
+                wide_row(
+                    t("settings.bare.model_title"),
+                    Some(t("settings.bare.model").into()),
+                    self.bare_model_input.clone(),
+                    FIELD_H,
+                    None,
+                ),
+                setting_row(
+                    t("settings.bare.effort_title"),
+                    Some(t("settings.bare.effort").into()),
+                    dropdown(
+                        "pref-bare-effort",
+                        BARE_EFFORTS
+                            .iter()
+                            .map(|v| match *v {
+                                "" => t("settings.bare.default").into(),
+                                level => capitalize(level).into(),
+                            })
+                            .collect(),
+                        effort,
+                        self.effort_open,
+                        move |open, _, cx| {
+                            toggle_effort_page.update(cx, |page, cx| {
+                                page.effort_open = open;
+                                cx.notify();
+                            });
+                        },
+                        move |i, _, cx| {
+                            effort_stores.prefs.update(cx, |p, cx| {
+                                p.update(cx, |p| p.bare_effort = BARE_EFFORTS[i].to_string())
+                            });
+                            effort_page.update(cx, |page, cx| {
+                                page.effort_open = false;
+                                cx.notify();
+                            });
+                        },
                     )
-                    .into_any_element(),
+                    .relative()
+                    .w(px(SHORT_SELECT_W)),
                 ),
-            ),
-            wide_row(
-                t("settings.sessions.issue_prompt_title"),
-                Some(t("settings.sessions.issue_prompt").into()),
-                self.issue_prompt_input.clone(),
-                area_height(&self.issue_prompt_input, cx),
-                Some(
-                    checkbox(
-                        "pref-send-issue",
-                        t("settings.sessions.send_issue"),
-                        prefs.send_issue_prompt,
-                        set(|p, v| p.send_issue_prompt = v),
-                    )
-                    .into_any_element(),
+                wide_row(
+                    t("settings.bare.prompt_title"),
+                    Some(t("settings.bare.prompt").into()),
+                    self.bare_prompt_input.clone(),
+                    area_height(&self.bare_prompt_input, cx),
+                    None,
                 ),
-            ),
-            wide_row(
-                t("settings.sessions.tools_title"),
-                Some(t("settings.sessions.tools").into()),
-                self.tools_input.clone(),
-                area_height(&self.tools_input, cx),
-                None,
-            ),
-            checkbox(
-                "pref-notify",
-                t("settings.sessions.notify"),
-                prefs.notifications,
-                set(|p, v| p.notifications = v),
-            )
-            .into_any_element(),
-            setting_row(
-                t("settings.sessions.max_workers"),
-                Some(t("settings.sessions.max_workers_hint").into()),
-                ms_stepper(
-                    "workers",
-                    prefs.max_workers,
-                    (MIN_WORKERS, MAX_WORKERS, 1),
-                    &self.stores,
-                    |p| &mut p.max_workers,
-                    "",
+            ],
+            SessionsSection::Automation => vec![
+                setting_row(
+                    t("settings.sessions.max_workers"),
+                    Some(t("settings.sessions.max_workers_hint").into()),
+                    ms_stepper(
+                        "workers",
+                        prefs.max_workers,
+                        (MIN_WORKERS, MAX_WORKERS, 1),
+                        &self.stores,
+                        |p| &mut p.max_workers,
+                        "",
+                    ),
                 ),
-            ),
-            checkbox(
-                "pref-fullscreen",
-                t("settings.sessions.fullscreen"),
-                prefs.fullscreen_agents,
-                set(|p, v| p.fullscreen_agents = v),
-            )
-            .into_any_element(),
-        ]));
+                wide_row(
+                    t("settings.sessions.tools_title"),
+                    Some(t("settings.sessions.tools").into()),
+                    self.tools_input.clone(),
+                    area_height(&self.tools_input, cx),
+                    None,
+                ),
+            ],
+        };
 
-        col.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(div().flex().child(section_bar))
+            .child(list(rows))
+            .into_any_element()
     }
 
     fn git_tab(&self, prefs: &crate::state::prefs::Prefs) -> AnyElement {
@@ -1478,7 +1621,11 @@ impl Render for SettingsPage {
         }
 
         self.scrollbar
-            .overlay(page.id("settings-scroll").overflow_y_scroll().child(column))
+            .overlay(
+                page.id("settings-scroll")
+                    .overflow_y_scroll()
+                    .child(column.flex_none()),
+            )
             .into_any_element()
     }
 }

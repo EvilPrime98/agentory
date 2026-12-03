@@ -66,6 +66,9 @@ pub struct Prefs {
     pub default_view: SessionView,
     /// Program started in each session. Empty means `claude` from PATH.
     pub claude_command: String,
+    pub bare_system_prompt: String,
+    pub bare_model: String,
+    pub bare_effort: String,
     pub workflow_allowed_tools: String,
     /// Offer a git worktree when starting a session in a git project.
     pub ask_worktree: bool,
@@ -163,6 +166,9 @@ impl Default for Prefs {
         Self {
             default_view: SessionView::Terminal,
             claude_command: String::new(),
+            bare_system_prompt: String::new(),
+            bare_model: String::new(),
+            bare_effort: String::new(),
             workflow_allowed_tools: DEFAULT_WORKFLOW_TOOLS.into(),
             ask_worktree: true,
             show_stashes: true,
@@ -201,6 +207,8 @@ impl Default for Prefs {
 }
 
 pub const DEFAULT_WORKFLOW_TOOLS: &str = "Bash(cargo:*) Bash(git:*) Bash(graphify:*)";
+
+pub const BARE_EFFORTS: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
 
 pub const DEFAULT_DOC_PROMPT: &str = "@{doc} -> implement";
 

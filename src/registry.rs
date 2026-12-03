@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::model::{Folder, normalize_folder};
 use crate::shortcuts;
-use crate::state::prefs::{MAX_FONT, MIN_FONT, Map, Prefs, to_map};
+use crate::state::prefs::{BARE_EFFORTS, MAX_FONT, MIN_FONT, Map, Prefs, to_map};
 
 #[derive(Debug)]
 pub enum Kind {
@@ -44,6 +44,24 @@ pub const SETTINGS: &[Setting] = &[
         field: "claudeCommand",
         kind: Kind::Text,
         description: "Program started in each agent session. Empty means `claude` from PATH.",
+    },
+    Setting {
+        key: "bare-system-prompt",
+        field: "bareSystemPrompt",
+        kind: Kind::Text,
+        description: "System prompt of bare sessions, replacing Claude Code's. May be empty.",
+    },
+    Setting {
+        key: "bare-model",
+        field: "bareModel",
+        kind: Kind::Text,
+        description: "Model of bare sessions (--model). Empty leaves the CLI's default.",
+    },
+    Setting {
+        key: "bare-effort",
+        field: "bareEffort",
+        kind: Kind::Choice(&BARE_EFFORTS),
+        description: "Effort of bare sessions (--effort). Empty leaves the CLI's default.",
     },
     Setting {
         key: "ask-worktree",

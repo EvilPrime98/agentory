@@ -11,13 +11,13 @@ use gpui::{
 };
 
 use crate::i18n::t;
-use crate::route::{GoBack, Navigate};
+use crate::route::{GoBack, Navigate, Route};
 use crate::speech::controller::Phase;
 use crate::state::Stores;
 use crate::state::prefs::SessionView;
 use crate::state::sessions;
 use crate::ui::chat::ChatView;
-use crate::ui::components::button::{ButtonVariant, button};
+use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::segmented::segmented;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -66,7 +66,10 @@ impl Render for SessionsPage {
             (
                 s.id.clone(),
                 s.name.clone(),
-                s.kind.is_agent() && s.claude_id.is_some(),
+                s.kind
+                    .is_agent()
+                    .then(|| s.claude_id.clone().map(|c| (s.project_id.clone(), c)))
+                    .flatten(),
                 s.terminal.clone(),
                 chat,
             )
@@ -75,7 +78,8 @@ impl Render for SessionsPage {
         let mut header = None;
         let mut overlay = None;
         match current {
-            Some((id, name, can_chat, terminal, chat_id)) => {
+            Some((id, name, context_of, terminal, chat_id)) => {
+                let can_chat = context_of.is_some();
                 let view = if chat_id.is_some() {
                     SessionView::Chat
                 } else {
@@ -120,6 +124,16 @@ impl Render for SessionsPage {
                     .prefs
                     .speech_enabled
                     .then(|| mic_button(&self.stores, &id, cx));
+                let context = context_of.map(|(project_id, claude_id)| {
+                    small_button(
+                        "session-context",
+                        t("context.title"),
+                        cx.listener(move |_, _, _, cx| {
+                            let route = Route::Context(project_id.clone(), claude_id.clone());
+                            cx.emit(Navigate(route));
+                        }),
+                    )
+                });
                 if can_chat || mic.is_some() {
                     let stores = self.stores.clone();
                     header = Some(
@@ -148,6 +162,7 @@ impl Render for SessionsPage {
                                     .items_center()
                                     .gap(px(10.0))
                                     .children(mic)
+                                    .children(context)
                                     .when(can_chat, |d| {
                                         d.child(
                                             segmented(

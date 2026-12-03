@@ -16,6 +16,7 @@ pub enum Route {
     Github(String),
     /// Previous Claude Code sessions, opened filtered to this project id.
     SessionHistory(String),
+    Context(String, String),
     SkillEditor(String, String),
     DocPreview(String, String),
     Workflows(String),
@@ -42,6 +43,7 @@ impl Route {
             Self::Git(_) => "git.title",
             Self::Github(_) => "github.title",
             Self::SessionHistory(_) => "history.title",
+            Self::Context(..) => "context.title",
             Self::SkillEditor(..) => "skill_editor.title",
             Self::DocPreview(..) => "doc_preview.title",
             Self::Workflows(_) => "workflows.title",

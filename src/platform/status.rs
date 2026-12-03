@@ -31,10 +31,16 @@ fn shell_path(p: &std::path::Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+const BARE_HOOK: &str = "agentory bare-hook";
+
+fn system_prompt_file(session_id: &str) -> PathBuf {
+    status_dir().join(format!("{session_id}.system.txt"))
+}
+
 /// The hook settings document for `session_id`.
-pub fn settings_json(session_id: &str) -> serde_json::Value {
+pub fn settings_json(session_id: &str, bare: bool) -> serde_json::Value {
     let target = shell_path(&status_file(session_id));
-    let hooks: serde_json::Map<String, serde_json::Value> = HookEvent::ALL
+    let mut hooks: serde_json::Map<String, serde_json::Value> = HookEvent::ALL
         .into_iter()
         .map(|ev| {
             (
@@ -46,17 +52,30 @@ pub fn settings_json(session_id: &str) -> serde_json::Value {
             )
         })
         .collect();
+    if bare {
+        hooks.insert(
+            "SessionStart".to_string(),
+            json!([{ "matcher": "clear", "hooks": [{ "type": "command", "command": BARE_HOOK }] }]),
+        );
+    }
     json!({ "hooks": hooks })
 }
 
 /// Write the settings file for a session and return its path (for `--settings`).
-pub fn write_settings(session_id: &str) -> std::io::Result<PathBuf> {
+pub fn write_settings(session_id: &str, bare: bool) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(status_dir())?;
     let path = settings_file(session_id);
     std::fs::write(
         &path,
-        serde_json::to_string_pretty(&settings_json(session_id))?,
+        serde_json::to_string_pretty(&settings_json(session_id, bare))?,
     )?;
+    Ok(path)
+}
+
+pub fn write_system_prompt(session_id: &str, text: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(status_dir())?;
+    let path = system_prompt_file(session_id);
+    std::fs::write(&path, text)?;
     Ok(path)
 }
 
@@ -80,6 +99,7 @@ fn parse_event(bytes: &[u8]) -> Option<HookEvent> {
 pub fn cleanup(session_id: &str) {
     let _ = std::fs::remove_file(status_file(session_id));
     let _ = std::fs::remove_file(settings_file(session_id));
+    let _ = std::fs::remove_file(system_prompt_file(session_id));
 }
 
 #[cfg(test)]
@@ -99,7 +119,8 @@ mod tests {
 
     #[test]
     fn settings_register_all_three_hooks() {
-        let v = settings_json("abc");
+        let v = settings_json("abc", false);
+        assert!(v["hooks"]["SessionStart"].is_null());
         for ev in HookEvent::ALL {
             let cmd = v["hooks"][ev.name()][0]["hooks"][0]["command"]
                 .as_str()
@@ -108,5 +129,12 @@ mod tests {
             assert!(cmd.contains("abc.status"));
             assert!(!cmd.contains('\\'));
         }
+    }
+
+    #[test]
+    fn bare_sessions_also_mark_the_transcript_started_by_clear() {
+        let start = &settings_json("abc", true)["hooks"]["SessionStart"][0];
+        assert_eq!(start["matcher"], "clear");
+        assert_eq!(start["hooks"][0]["command"], BARE_HOOK);
     }
 }

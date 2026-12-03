@@ -4,7 +4,7 @@
 //! Only the head and the tail of each file are parsed; the message count is a streaming newline
 //! count. Results are cached by path and mtime so later visits skip unchanged files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -185,7 +185,7 @@ fn read_meta(path: &Path, modified_ms: i64) -> Option<SessionMeta> {
 }
 
 /// Claude's data folder: `SPM_CLAUDE_DIR` (as the rest of the app honours it) or `~/.claude`.
-fn claude_dir() -> Option<PathBuf> {
+pub(crate) fn claude_dir() -> Option<PathBuf> {
     std::env::var_os("SPM_CLAUDE_DIR")
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
@@ -460,6 +460,41 @@ impl Tail {
             .flat_map(parse_chat_line)
             .collect()
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bare-session markers
+// ---------------------------------------------------------------------------------------------
+
+fn bare_dir() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("Agentory").join("bare_sessions"))
+}
+
+fn is_session_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn mark_bare(id: &str) -> std::io::Result<()> {
+    let dir = bare_dir().ok_or_else(|| std::io::Error::other("no data directory"))?;
+    if !is_session_id(id) {
+        return Err(std::io::Error::other(format!("not a session id: {id}")));
+    }
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(id), [])
+}
+
+pub fn is_bare(id: &str) -> bool {
+    is_session_id(id) && bare_dir().is_some_and(|d| d.join(id).is_file())
+}
+
+pub fn bare_ids() -> HashSet<String> {
+    bare_dir()
+        .and_then(|d| fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------

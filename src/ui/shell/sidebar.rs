@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, Rgba, SharedString, StatefulInteractiveElement, Styled, Transformation,
-    Window, deferred, div, prelude::*, px, radians,
+    ParentElement, Render, Rgba, SharedString, StatefulInteractiveElement, Styled, Window,
+    deferred, div, prelude::*, px,
 };
 
 use crate::backend::git;
@@ -23,6 +23,7 @@ use crate::ui::command_editor;
 use crate::ui::components::checkbox::checkbox;
 use crate::ui::components::context_menu::{MenuItem, context_menu};
 use crate::ui::components::dropdown::icon_dropdown;
+use crate::ui::components::fold::{Fold, ease_out_cubic, fold_chevron, rerender_after};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::components::tooltip::tooltip;
@@ -35,7 +36,6 @@ const REPO_URL: &str = "https://github.com/EvilPrime98/agentory";
 /// A click on the menu button right after the menu closed itself (mouse-down-out) is the same
 /// click: it must not reopen it.
 const REOPEN_GUARD_MS: u128 = 200;
-const FOLD_DURATION: Duration = Duration::from_millis(180);
 /// Height of every session and terminal row.
 const ROW_H: f32 = 28.0;
 /// Height of the AGENTS / TERMINALS label above their rows.
@@ -93,75 +93,6 @@ fn section_header(label: String) -> gpui::Div {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme::text_muted())
         .child(label)
-}
-
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
-/// The fold of one project's list toward `to` (0 = folded, 1 = open) from `from`.
-#[derive(Clone, Copy)]
-struct Fold {
-    id: usize,
-    from: f32,
-    to: f32,
-    started: Instant,
-    duration: Duration,
-}
-
-impl Fold {
-    /// Reverses `prev` from wherever it currently is, so a mid-animation click does not jump.
-    fn toggle(prev: Option<Self>) -> Self {
-        let (from, open) = prev.map_or((0.0, false), |f| (f.progress(), f.open()));
-        let to = if open { 0.0 } else { 1.0 };
-        Self {
-            id: prev.map_or(0, |f| f.id + 1),
-            from,
-            to,
-            started: Instant::now(),
-            duration: FOLD_DURATION
-                .mul_f32((to - from).abs())
-                .max(Duration::from_millis(1)),
-        }
-    }
-
-    fn open(&self) -> bool {
-        self.to > 0.5
-    }
-
-    fn running(&self) -> bool {
-        self.started.elapsed() < self.duration
-    }
-
-    fn progress(&self) -> f32 {
-        let t = (self.started.elapsed().as_secs_f32() / self.duration.as_secs_f32()).min(1.0);
-        self.from + (self.to - self.from) * ease_out_cubic(t)
-    }
-}
-
-fn fold_chevron(size: f32, key: String, fold: Option<Fold>) -> AnyElement {
-    let chevron = move |progress: f32| {
-        icon(Icon::ChevronRight, px(size))
-            .text_color(theme::text_muted())
-            .with_transformation(Transformation::rotate(radians(
-                progress * std::f32::consts::FRAC_PI_2,
-            )))
-    };
-    match fold.filter(|f| f.running()) {
-        Some(f) => chevron(f.from)
-            .with_animation(
-                (gpui::SharedString::from(key), f.id),
-                Animation::new(f.duration).with_easing(ease_out_cubic),
-                move |_, t| chevron(f.from + (f.to - f.from) * t),
-            )
-            .into_any_element(),
-        None => chevron(if fold.is_some_and(|f| f.open()) {
-            1.0
-        } else {
-            0.0
-        })
-        .into_any_element(),
-    }
 }
 
 struct DraggedProject {
@@ -358,34 +289,24 @@ impl Sidebar {
     }
 
     fn toggle_fold(&mut self, project_id: &str, cx: &mut Context<Self>) {
-        let fold = Fold::toggle(self.folds.get(project_id).copied());
+        let fold = Fold::toggle(self.folds.get(project_id).copied(), false);
         self.folds.insert(project_id.to_string(), fold);
-        Self::rerender_after(fold, cx);
+        rerender_after(fold, cx);
     }
 
     fn toggle_commands(&mut self, project_id: &str, cx: &mut Context<Self>) {
-        let fold = Fold::toggle(self.commands_folds.get(project_id).copied());
+        let fold = Fold::toggle(self.commands_folds.get(project_id).copied(), false);
         self.commands_folds.insert(project_id.to_string(), fold);
         if !fold.open() {
             self.close_default_shell_menu(project_id, cx);
         }
-        Self::rerender_after(fold, cx);
+        rerender_after(fold, cx);
     }
 
     fn commands_open(&self, project_id: &str) -> bool {
         self.commands_folds
             .get(project_id)
             .is_some_and(|f| f.open())
-    }
-
-    fn rerender_after(fold: Fold, cx: &mut Context<Self>) {
-        let wait = fold.duration + Duration::from_millis(16);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-        cx.notify();
     }
 
     fn toggle_shell_menu(&mut self, project_id: &str, cx: &mut Context<Self>) {
@@ -565,11 +486,23 @@ impl Sidebar {
         let close = this.clone();
         let focus_this = this.clone();
         let focus_id = id.clone();
+        let bare_this = this.clone();
+        let bare_id = id.clone();
         context_menu(
             menu.position,
             title,
             &self.menu_focus,
             vec![
+                MenuItem {
+                    id: "project-menu-bare".into(),
+                    disabled: false,
+                    icon: Icon::Plus,
+                    label: t("sidebar.new_bare_session").into(),
+                    on_click: std::rc::Rc::new(move |_, cx| {
+                        sessions::begin_bare(&bare_id, cx);
+                        bare_this.update(cx, |this, cx| this.show_project(&bare_id, cx));
+                    }),
+                },
                 MenuItem {
                     id: "project-menu-focus".into(),
                     disabled: false,
@@ -929,7 +862,7 @@ impl Sidebar {
                 }))
         });
         let shell_picker = open.then(|| self.default_shell_picker(project, cx));
-        let chevron = fold_chevron(11.0, format!("commands-chevron-{pid}"), fold);
+        let chevron = fold_chevron(11.0, format!("commands-chevron-{pid}"), fold, open);
         let header = div()
             .id(gpui::SharedString::from(format!("commands-header-{pid}")))
             .flex()
@@ -1154,7 +1087,12 @@ impl Sidebar {
                 SECTION_HEADER_H + ROW_H * terminals.len() as f32
             };
         let animating = fold.filter(|f| f.running());
-        let chevron = fold_chevron(14.0, format!("fold-chevron-{}", project.id), fold);
+        let chevron = fold_chevron(
+            14.0,
+            format!("fold-chevron-{}", project.id),
+            fold,
+            fold.is_some_and(|f| f.open()),
+        );
         let show_list =
             self.compact || child_match || animating.is_some() || fold.is_some_and(|f| f.open());
         let agent_count = sessions.len();
