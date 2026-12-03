@@ -9,6 +9,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
+use crate::i18n::t;
+use crate::state::{Stores, sessions};
+use crate::ui::components::button::small_button;
 use crate::ui::theme;
 
 const ENTER: Duration = Duration::from_millis(200);
@@ -41,6 +44,7 @@ struct Toast {
     hovered: bool,
     exit_started: Option<Instant>,
     on_click: Option<OnClick>,
+    agent_report: Option<SharedString>,
 }
 
 #[derive(Default)]
@@ -87,7 +91,7 @@ pub fn init(cx: &mut App) -> Entity<ToastHost> {
 }
 
 pub fn success(cx: &mut App, text: impl Into<SharedString>) {
-    push(cx, Kind::Success, text.into(), None);
+    push(cx, Kind::Success, text.into(), None, None);
 }
 
 /// A success toast whose click runs `on_click` before dismissing it.
@@ -96,14 +100,37 @@ pub fn success_with(
     text: impl Into<SharedString>,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    push(cx, Kind::Success, text.into(), Some(Rc::new(on_click)));
+    push(
+        cx,
+        Kind::Success,
+        text.into(),
+        Some(Rc::new(on_click)),
+        None,
+    );
 }
 
 pub fn error(cx: &mut App, text: impl Into<SharedString>) {
-    push(cx, Kind::Error, text.into(), None);
+    let text = text.into();
+    push(cx, Kind::Error, text.clone(), None, Some(text));
 }
 
-fn push(cx: &mut App, kind: Kind, text: SharedString, on_click: Option<OnClick>) {
+pub fn error_detail(cx: &mut App, text: impl Into<SharedString>, detail: &str) {
+    let text = text.into();
+    let agent_report = format!("{text}\n\n{detail}").into();
+    push(cx, Kind::Error, text, None, Some(agent_report));
+}
+
+pub fn invalid(cx: &mut App, text: impl Into<SharedString>) {
+    push(cx, Kind::Error, text.into(), None, None);
+}
+
+fn push(
+    cx: &mut App,
+    kind: Kind,
+    text: SharedString,
+    on_click: Option<OnClick>,
+    agent_report: Option<SharedString>,
+) {
     let Some(host) = cx.try_global::<ToastGlobal>().map(|g| g.0.clone()) else {
         return;
     };
@@ -121,6 +148,7 @@ fn push(cx: &mut App, kind: Kind, text: SharedString, on_click: Option<OnClick>)
             hovered: false,
             exit_started: None,
             on_click,
+            agent_report,
         });
         let live: Vec<u64> = host
             .items
@@ -161,6 +189,10 @@ fn push(cx: &mut App, kind: Kind, text: SharedString, on_click: Option<OnClick>)
 
 impl Render for ToastHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_project = cx
+            .try_global::<Stores>()
+            .is_some_and(|s| s.projects.read(cx).selected_project().is_some());
+        let t_send: SharedString = t("toast.send_to_agent").into();
         div()
             .absolute()
             .top(px(16.0))
@@ -231,6 +263,26 @@ impl Render for ToastHost {
                                     .child(tag),
                             )
                             .child(div().flex_1().min_w_0().child(t.text.clone())),
+                    )
+                    .children(
+                        t.agent_report
+                            .clone()
+                            .filter(|_| has_project)
+                            .map(|report| {
+                                div().flex().justify_end().pt(px(6.0)).child(small_button(
+                                    ("toast-send", id),
+                                    t_send.clone(),
+                                    cx.listener(move |host, _, window, cx| {
+                                        cx.stop_propagation();
+                                        host.start_exit(id);
+                                        cx.notify();
+                                        let report = report.clone();
+                                        window.defer(cx, move |window, cx| {
+                                            sessions::send_error_to_agent(&report, window, cx)
+                                        });
+                                    }),
+                                ))
+                            }),
                     )
                     .child(
                         div()

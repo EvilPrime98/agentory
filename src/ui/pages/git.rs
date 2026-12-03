@@ -654,7 +654,8 @@ impl GitPage {
                         }
                     }
                     Err(output) => {
-                        toast::error(cx, t_args("git.failed", &[("op", &label)]));
+                        let text = t_args("git.failed", &[("op", &label)]);
+                        toast::error_detail(cx, text, &output);
                         this.failure = Some(Failure { op: label, output });
                         this.failure_open = false;
                     }
@@ -819,7 +820,7 @@ impl GitPage {
         }
         let message = self.message.read(cx).value().trim().to_string();
         if message.is_empty() {
-            toast::error(cx, t("git.commit.empty"));
+            toast::invalid(cx, t("git.commit.empty"));
             return;
         }
         if !self.status.staged.is_empty() {
@@ -827,7 +828,7 @@ impl GitPage {
             return;
         }
         if self.status.unstaged.is_empty() {
-            toast::error(cx, t("git.commit.nothing"));
+            toast::invalid(cx, t("git.commit.nothing"));
             return;
         }
         // Like VS Code: with nothing staged, offer to commit everything.
@@ -934,7 +935,7 @@ impl GitPage {
 
     fn stash_push(&mut self, cx: &mut Context<Self>) {
         if self.status.total() == 0 {
-            toast::error(cx, t("git.stash.nothing"));
+            toast::invalid(cx, t("git.stash.nothing"));
             return;
         }
         let message = self.stash_input.read(cx).value().trim().to_string();
@@ -1001,7 +1002,7 @@ impl GitPage {
                 this.busy = false;
                 if let Err(output) = result {
                     let op = t("git.init");
-                    toast::error(cx, t_args("git.failed", &[("op", &op)]));
+                    toast::error_detail(cx, t_args("git.failed", &[("op", &op)]), &output);
                     this.failure = Some(Failure { op, output });
                 }
                 this.refresh(cx);
