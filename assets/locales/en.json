@@ -234,6 +234,8 @@
   "app.unsaved.keep": "Keep editing",
   "app.checking_tools": "Checking tools…",
   "common.confirm": "Confirm",
+  "toast.send_to_agent": "Send to agent",
+  "toast.agent_prompt": "Agentory showed this error. Find the cause and fix it:\n\n{error}",
   "confirm.dont_ask_again": "Don't ask again",
   "selfbuild.title": "Self-build",
   "selfbuild.hint": "Build Agentory from source so an agent can change it. Needs Rust, the MSVC build tools and git.",

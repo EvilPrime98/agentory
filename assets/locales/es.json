@@ -234,6 +234,8 @@
   "app.unsaved.keep": "Seguir editando",
   "app.checking_tools": "Comprobando herramientas…",
   "common.confirm": "Confirmar",
+  "toast.send_to_agent": "Enviar al agente",
+  "toast.agent_prompt": "Agentory mostró este error. Busca la causa y corrígelo:\n\n{error}",
   "confirm.dont_ask_again": "No volver a preguntar",
   "selfbuild.title": "Autocompilación",
   "selfbuild.hint": "Compila Agentory desde el código fuente para que un agente pueda modificarlo. Necesita Rust, las herramientas de compilación MSVC y git.",

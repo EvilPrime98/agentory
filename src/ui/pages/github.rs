@@ -568,7 +568,7 @@ impl GithubPage {
     fn save_issue_edit(&mut self, cx: &mut Context<Self>) {
         let title = self.edit_title.read(cx).value().trim().to_string();
         if title.is_empty() {
-            toast::error(cx, t("github.new.title_required"));
+            toast::invalid(cx, t("github.new.title_required"));
             return;
         }
         let body = self.edit_body.read(cx).value();
@@ -598,7 +598,7 @@ impl GithubPage {
         };
         let body = self.edit_comment.read(cx).value().trim().to_string();
         if body.is_empty() {
-            toast::error(cx, t("github.comment.empty"));
+            toast::invalid(cx, t("github.comment.empty"));
             return;
         }
         self.editing_comment = None;
@@ -733,7 +733,7 @@ impl GithubPage {
             return;
         };
         if self.busy {
-            toast::error(cx, t("github.busy"));
+            toast::invalid(cx, t("github.busy"));
             return;
         }
         self.busy = true;
@@ -753,7 +753,8 @@ impl GithubPage {
                         }
                     }
                     Err(output) => {
-                        toast::error(cx, t_args("github.failed", &[("op", &label)]));
+                        let text = t_args("github.failed", &[("op", &label)]);
+                        toast::error_detail(cx, text, &output);
                         this.failure = Some(Failure { op: label, output });
                         this.failure_open = false;
                     }
@@ -872,7 +873,7 @@ impl GithubPage {
     fn submit_comment(&mut self, cx: &mut Context<Self>) {
         let body = self.comment.read(cx).value().trim().to_string();
         if body.is_empty() {
-            toast::error(cx, t("github.comment.empty"));
+            toast::invalid(cx, t("github.comment.empty"));
             return;
         }
         let is_pr = self.tab == Tab::Prs;
@@ -906,7 +907,7 @@ impl GithubPage {
     fn create(&mut self, cx: &mut Context<Self>) {
         let title = self.new_title.read(cx).value().trim().to_string();
         if title.is_empty() {
-            toast::error(cx, t("github.new.title_required"));
+            toast::invalid(cx, t("github.new.title_required"));
             return;
         }
         let body = self.new_body.read(cx).value().trim().to_string();

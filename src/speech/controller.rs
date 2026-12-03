@@ -213,7 +213,7 @@ impl SpeechController {
                 tracing::warn!("speech: dropped audio, recognition is falling behind");
                 if !self.warned_overflow {
                     self.warned_overflow = true;
-                    toast::error(cx, t("speech.dropped"));
+                    toast::invalid(cx, t("speech.dropped"));
                 }
             }
             SpeechEvent::Error(message) => self.fail(message, cx),

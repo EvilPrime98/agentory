@@ -778,7 +778,7 @@ pub fn begin_shell(project_id: &str, shell: Option<&str>, dir: ShellDir, cx: &mu
     let prefs = stores.prefs.read(cx).prefs.clone();
     let shells = shells::detect();
     let Some(shell) = shells::pick(&shells, shell.unwrap_or(&prefs.last_shell)) else {
-        toast::error(cx, t("sessions.no_shell"));
+        toast::invalid(cx, t("sessions.no_shell"));
         return;
     };
     let cwd = match dir {
@@ -813,7 +813,7 @@ pub fn begin_command(project_id: &str, command: &str, shell: Option<&str>, cx: &
         .unwrap_or(&prefs.last_shell);
     let shells = shells::detect();
     let Some(shell) = shells::pick(&shells, wanted) else {
-        toast::error(cx, t("sessions.no_shell"));
+        toast::invalid(cx, t("sessions.no_shell"));
         return;
     };
     let cwd = project.path.clone();
@@ -883,7 +883,7 @@ pub fn begin_modify(cx: &mut App) {
         .filter(|p| crate::selfbuild::clone::is_ready(p))
         .map(|p| p.clone_dir());
     let (true, Some(clone_dir)) = (enabled, clone_dir) else {
-        toast::error(cx, t("sessions.modify.unavailable"));
+        toast::invalid(cx, t("sessions.modify.unavailable"));
         return;
     };
     let project = self_project(clone_dir);
@@ -931,7 +931,7 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
         .filter(|p| crate::selfbuild::clone::is_ready(p))
         .map(|p| p.clone_dir());
     let (true, Some(clone_dir)) = (enabled, clone_dir) else {
-        toast::error(cx, t("sessions.modify.unavailable"));
+        toast::invalid(cx, t("sessions.modify.unavailable"));
         return;
     };
     let project = self_project(clone_dir);
@@ -1056,6 +1056,31 @@ pub fn reveal(session_id: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
+pub fn send_error_to_agent(error: &str, window: &mut Window, cx: &mut App) {
+    let stores = cx.global::<Stores>().clone();
+    let Some(project_id) = stores
+        .projects
+        .read(cx)
+        .selected_project()
+        .map(|p| p.id.clone())
+    else {
+        return;
+    };
+    begin_new_input(&project_id, Some(error_input(error)), cx);
+    if let Some(Some(root)) = window.root::<AppRoot>() {
+        root.update(cx, |root, cx| root.navigate(Route::Sessions, window, cx));
+    }
+}
+
+fn error_input(error: &str) -> String {
+    let clean: String = error
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    let prompt = t_args("toast.agent_prompt", &[("error", clean.trim())]);
+    format!("\x1b[200~{prompt}\x1b[201~\r")
+}
+
 fn path_with_shim_dir() -> Option<String> {
     let dir = crate::cli::shim_dir()?;
     let existing = std::env::var_os("PATH").unwrap_or_default();
@@ -1066,6 +1091,17 @@ fn path_with_shim_dir() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_input_is_one_submitted_paste() {
+        let input = error_input("push failed\r\n\x1b[201~\rrejected");
+        let body = input
+            .strip_prefix("\x1b[200~")
+            .and_then(|s| s.strip_suffix("\x1b[201~\r"))
+            .expect("bracketed and submitted");
+        assert!(body.contains("push failed\n[201~rejected"));
+        assert!(!body.contains(['\x1b', '\r']));
+    }
 
     #[test]
     fn modify_worktree_and_branch_naming() {

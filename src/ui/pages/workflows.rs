@@ -219,11 +219,11 @@ impl WorkflowsPage {
         };
         let name = draft.name.read(cx).value().trim().to_string();
         if name.is_empty() {
-            toast::error(cx, t("workflows.name_required"));
+            toast::invalid(cx, t("workflows.name_required"));
             return;
         }
         if draft.steps.is_empty() {
-            toast::error(cx, t("workflows.steps_required"));
+            toast::invalid(cx, t("workflows.steps_required"));
             return;
         }
         let steps: Vec<Step> = draft

@@ -333,7 +333,7 @@ impl AppRoot {
                     Some(path) => tracing::info!("claude: {}", path.display()),
                     None => {
                         tracing::warn!("claude was not found on PATH");
-                        toast::error(cx, t("app.claude_missing"));
+                        toast::invalid(cx, t("app.claude_missing"));
                     }
                 }
                 // Dev aid: start a session in the selected project right away.
