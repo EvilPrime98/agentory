@@ -50,6 +50,7 @@ icons! {
     Puzzle => "puzzle",
     Rows => "rows",
     Search => "search",
+    Spinner => "spinner",
     Refresh => "refresh",
     Terminal => "terminal",
     Trash => "trash",

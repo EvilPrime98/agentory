@@ -26,6 +26,7 @@ use crate::state::Stores;
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::context_menu::{MenuItem, context_menu};
 use crate::ui::components::scrollbar::Scrollbar;
+use crate::ui::components::spinner::spinner_line;
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::confirm::{self, ConfirmOptions};
@@ -1733,7 +1734,7 @@ impl GitPage {
                 muted_note(t_args("git.read_failed", &[("error", e)]).into()).into_any_element(),
             );
         } else if self.commits_loading && self.commits.is_empty() {
-            rows.push(muted_note(t("git.loading").into()).into_any_element());
+            rows.push(loading_note("git-history-spinner"));
         } else if self.commits.is_empty() {
             rows.push(muted_note(t("git.history.empty").into()).into_any_element());
         }
@@ -2014,10 +2015,18 @@ pub(super) fn diff_row(line: &DiffLine) -> AnyElement {
         .into_any_element()
 }
 
+fn loading_note(id: &'static str) -> AnyElement {
+    spinner_line(id, t("git.loading"))
+        .mt(px(6.0))
+        .text_size(px(12.0))
+        .text_color(theme::text_muted())
+        .into_any_element()
+}
+
 impl Render for GitPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match &self.repo {
-            Repo::Loading => muted_note(t("git.loading").into()).into_any_element(),
+            Repo::Loading => loading_note("git-repo-spinner"),
             Repo::Failed(e) => div()
                 .flex()
                 .flex_col()

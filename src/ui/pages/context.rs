@@ -17,6 +17,7 @@ use crate::state::Stores;
 use crate::ui::components::button::small_button;
 use crate::ui::components::fold::{Fold, ease_out_cubic, fold_chevron, rerender_after};
 use crate::ui::components::smooth_scroll::SmoothScroll;
+use crate::ui::components::spinner::spinner_line;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::pages::session_history::age_label;
 use crate::ui::theme;
@@ -478,7 +479,8 @@ impl Render for ContextPage {
         });
         let total: u32 = self.report.items.iter().map(|i| i.tokens).sum();
         let matches: usize = self.hits.iter().map(|(_, count)| count).sum();
-        let notice = if self.loading && self.report.items.is_empty() {
+        let loading = self.loading && self.report.items.is_empty();
+        let notice = if loading {
             Some(t("context.loading"))
         } else if !self.report.has_transcript {
             Some(t("context.no_transcript"))
@@ -591,7 +593,15 @@ impl Render for ContextPage {
                         s.child(muted(t_n("context.matches", matches)))
                     }),
             )
-            .when_some(notice, |s, notice| s.child(muted(notice)))
+            .when_some(notice, |s, notice| {
+                s.child(if loading {
+                    spinner_line("context-spinner", notice)
+                        .text_size(px(11.0))
+                        .text_color(theme::text_muted())
+                } else {
+                    muted(notice)
+                })
+            })
             .children(body)
     }
 }
