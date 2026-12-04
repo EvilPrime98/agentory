@@ -25,7 +25,7 @@ use crate::model::{DoctorReport, SpmManifest};
 pub use market::{Hit, parse_ref as parse_market_ref};
 use repo::{Candidate, Pool, entry_spec, load_pool, pick_candidate, repo_key, repo_specs};
 pub use review::Review;
-pub use store::GlobalSkill;
+pub use store::{GlobalSkill, InheritedSkill};
 use store::{Manifest, State};
 
 /// What is on disk for a project.
@@ -37,6 +37,7 @@ pub struct Snapshot {
     pub installed: Vec<String>,
     pub globals: Vec<GlobalSkill>,
     pub shadowed: BTreeSet<String>,
+    pub inherited: Vec<InheritedSkill>,
     pub hints: BTreeMap<String, String>,
 }
 
@@ -56,6 +57,7 @@ pub fn read_snapshot(project: &Path) -> Snapshot {
     let p = Paths::of(project);
     let globals = store::list_globals(&p.settings, &global_skills_dir(), &p.skills);
     let shadowed = store::shadowed_globals(&global_skills_dir(), &p.skills);
+    let inherited = store::list_inherited(&p.settings, project, &global_skills_dir(), &p.skills);
     let hints = installed
         .iter()
         .filter_map(|name| {
@@ -69,19 +71,39 @@ pub fn read_snapshot(project: &Path) -> Snapshot {
         installed,
         globals,
         shadowed,
+        inherited,
         hints,
     }
 }
 
-pub async fn set_global_enabled(
+pub async fn set_skill_enabled(
     project: &Path,
     name: &str,
     enabled: bool,
 ) -> Result<String, String> {
     let (project, name) = (project.to_path_buf(), name.to_string());
     blocking(move || {
-        store::set_override(&Paths::of(&project).settings, &name, !enabled)?;
+        let p = Paths::of(&project);
+        store::set_override(&p.settings, &name, !enabled)?;
+        if store::read_manifest(&p.manifest)?.stop_inheritance() {
+            sync_inherited(&p)?;
+        }
         Ok(name)
+    })
+    .await
+}
+
+pub async fn set_stop_inheritance(project: &Path, stop: bool) -> Result<String, String> {
+    let project = project.to_path_buf();
+    blocking(move || {
+        let p = Paths::of(&project);
+        let mut cfg = load(&p)?;
+        cfg.manifest.set_stop_inheritance(stop);
+        save(&p, &cfg)?;
+        if !stop {
+            store::restore_inherited(&p.settings, &p.project, &global_skills_dir(), None)?;
+        }
+        Ok(String::new())
     })
     .await
 }
@@ -115,6 +137,7 @@ async fn blocking<T: Send + 'static>(
 // ---- project state ------------------------------------------------------------------------
 
 struct Paths {
+    project: PathBuf,
     skills: PathBuf,
     manifest: PathBuf,
     state: PathBuf,
@@ -125,6 +148,7 @@ impl Paths {
     fn of(project: &Path) -> Self {
         let claude = project.join(".claude");
         Self {
+            project: project.to_path_buf(),
             skills: claude.join("skills"),
             manifest: project.join("spm.json"),
             state: claude.join(".spm-state.json"),
@@ -151,7 +175,18 @@ fn save(p: &Paths, cfg: &Config) -> Result<(), String> {
     if cfg.manifest.isolate() {
         store::sync_overrides(&p.settings, &global_skills_dir(), &p.skills)?;
     }
+    if cfg.manifest.stop_inheritance() {
+        sync_inherited(p)?;
+    }
     Ok(())
+}
+
+fn sync_inherited(p: &Paths) -> Result<(), String> {
+    store::sync_inherited(&p.settings, &p.project, &global_skills_dir(), &p.skills)
+}
+
+fn enable_project_copy(p: &Paths, name: &str) -> Result<(), String> {
+    store::restore_inherited(&p.settings, &p.project, &global_skills_dir(), Some(name))
 }
 
 fn io(e: std::io::Error) -> String {
@@ -350,6 +385,7 @@ fn install_sync(project: &Path, names: &[String]) -> Result<String, String> {
         let hash = store::hash_dir(&dest).map_err(io)?;
         cfg.state
             .insert(name.clone(), store::state_entry(&hash, &found.sha));
+        enable_project_copy(&p, name)?;
         log.push(format!("✓ {name}"));
     }
     save(&p, &cfg)?;
@@ -619,6 +655,9 @@ pub async fn confirm(project: &Path, review: Review) -> Result<String, String> {
             && Some(store::hash_dir(&dest).map_err(io)?) != store::state_hash(&cfg.state, name);
         std::fs::create_dir_all(&p.skills).map_err(io)?;
         store::copy_skill(&review.src, &dest).map_err(io)?;
+        if review.from.is_none() {
+            enable_project_copy(&p, name)?;
+        }
         match cfg.manifest.skills.get_mut(name) {
             Some(Value::Object(o)) if review.from.is_some() => {
                 o.insert("ref".into(), Value::String(review.sha.clone()));
@@ -855,6 +894,29 @@ mod tests {
         let s = read_snapshot(Path::new("Z:/definitely/not/here"));
         assert!(s.manifest.is_none());
         assert!(s.installed.is_empty());
+    }
+
+    #[test]
+    fn stop_inheritance_round_trip() {
+        let root = scratch("inherit");
+        let project = root.join("app");
+        let parent = root.join(".claude/skills/agentory-test-parent");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(parent.join("SKILL.md"), "body").unwrap();
+        let enabled = || read_snapshot(&project).inherited[0].enabled;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            fs::write(project.join("spm.json"), "{}").unwrap();
+            assert!(enabled());
+            set_stop_inheritance(&project, true).await.unwrap();
+            assert!(!enabled());
+            assert!(read_snapshot(&project).manifest.unwrap().stop_inheritance);
+            set_stop_inheritance(&project, false).await.unwrap();
+            assert!(enabled());
+        });
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Both tests below point the process-wide env vars at their own folders.

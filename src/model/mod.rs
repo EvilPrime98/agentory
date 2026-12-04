@@ -321,6 +321,8 @@ pub struct SpmManifest {
     pub skills: BTreeMap<String, serde_json::Value>,
     /// Whether global skills are hidden in this project. A missing key counts as off.
     pub isolate: bool,
+    #[serde(rename = "stopInheritance")]
+    pub stop_inheritance: bool,
 }
 
 impl SpmManifest {

@@ -253,8 +253,8 @@ pub fn copy_skill(src: &Path, dest: &Path) -> std::io::Result<()> {
 
 // ---- spm.json ------------------------------------------------------------------------------
 
-/// `spm.json`. Keys other than `repos` and `skills` (`isolate`, anything a newer CLI adds) are
-/// kept in `rest` and written back untouched.
+/// `spm.json`. Keys other than `repos` and `skills` (`isolate`, `stopInheritance`, anything a newer
+/// CLI adds) are kept in `rest` and written back untouched.
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
     pub repos: Vec<String>,
@@ -273,6 +273,17 @@ impl Manifest {
 
     pub fn set_isolate(&mut self, on: bool) {
         self.rest.insert("isolate".into(), Value::Bool(on));
+    }
+
+    pub fn stop_inheritance(&self) -> bool {
+        self.rest
+            .get("stopInheritance")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn set_stop_inheritance(&mut self, on: bool) {
+        self.rest.insert("stopInheritance".into(), Value::Bool(on));
     }
 }
 
@@ -473,6 +484,114 @@ pub fn read_overrides(settings_file: &Path) -> BTreeMap<String, String> {
     }
 }
 
+// ---- skills inherited from parent folders ---------------------------------------------------
+
+fn parent_folders<'a>(project: &'a Path, global_dir: &Path) -> Vec<&'a Path> {
+    let Some(root) = project.ancestors().find(|d| d.join(".git").exists()) else {
+        return Vec::new();
+    };
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let mut globals = vec![real(global_dir)];
+    globals.extend(dirs::home_dir().map(|h| real(&h.join(".claude").join("skills"))));
+    project
+        .ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .filter(|d| !globals.contains(&real(&d.join(".claude").join("skills"))))
+        .collect()
+}
+
+fn parent_skills(project: &Path, global_dir: &Path) -> BTreeMap<String, (PathBuf, PathBuf)> {
+    let mut found = BTreeMap::new();
+    for parent in parent_folders(project, global_dir) {
+        let dir = parent.join(".claude").join("skills");
+        for folder in list_skills(&dir) {
+            for name in skill_names(&dir, &folder) {
+                found
+                    .entry(name)
+                    .or_insert_with(|| (parent.to_path_buf(), dir.join(&folder)));
+            }
+        }
+    }
+    found
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InheritedSkill {
+    pub name: String,
+    pub description: String,
+    pub source: PathBuf,
+    pub enabled: bool,
+    pub global_clash: bool,
+}
+
+pub fn list_inherited(
+    settings_file: &Path,
+    project: &Path,
+    global_dir: &Path,
+    local_dir: &Path,
+) -> Vec<InheritedSkill> {
+    let local = names_in(local_dir);
+    let global = names_in(global_dir);
+    let overrides = read_overrides(settings_file);
+    let mut out: Vec<InheritedSkill> = parent_skills(project, global_dir)
+        .into_iter()
+        .filter(|(name, _)| !local.contains(name))
+        .map(|(name, (source, dir))| {
+            let global_clash = global.contains(&name);
+            InheritedSkill {
+                description: fs::read_to_string(dir.join("SKILL.md"))
+                    .map(|t| parse_skill(&t).description)
+                    .unwrap_or_default(),
+                enabled: !global_clash && overrides.get(&name).map(String::as_str) != Some("off"),
+                global_clash,
+                source,
+                name,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| locale_cmp(&a.name, &b.name));
+    out
+}
+
+pub fn sync_inherited(
+    settings_file: &Path,
+    project: &Path,
+    global_dir: &Path,
+    local_dir: &Path,
+) -> Result<(), String> {
+    let local = names_in(local_dir);
+    let global = names_in(global_dir);
+    let overrides = read_overrides(settings_file);
+    for name in parent_skills(project, global_dir).into_keys() {
+        let off = !local.contains(&name);
+        let is_off = overrides.get(&name).map(String::as_str) == Some("off");
+        if off != is_off && !global.contains(&name) {
+            set_override(settings_file, &name, off)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn restore_inherited(
+    settings_file: &Path,
+    project: &Path,
+    global_dir: &Path,
+    only: Option<&str>,
+) -> Result<(), String> {
+    let global = names_in(global_dir);
+    let overrides = read_overrides(settings_file);
+    for name in parent_skills(project, global_dir).into_keys() {
+        if only.is_none_or(|n| n == name)
+            && !global.contains(&name)
+            && overrides.get(&name).map(String::as_str) == Some("off")
+        {
+            set_override(settings_file, &name, false)?;
+        }
+    }
+    Ok(())
+}
+
 const ISOLATION_TOOLS: [&str; 3] = ["Read", "Edit", "Write"];
 
 fn rule_path(path: &Path) -> String {
@@ -572,25 +691,23 @@ pub struct GlobalSkill {
     pub enabled: bool,
 }
 
-fn local_names(local_dir: &Path) -> Vec<String> {
-    let mut names = Vec::new();
-    for folder in list_skills(local_dir) {
-        names.extend(skill_names(local_dir, &folder));
-    }
-    names
+fn names_in(dir: &Path) -> Vec<String> {
+    list_skills(dir)
+        .iter()
+        .flat_map(|folder| skill_names(dir, folder))
+        .collect()
 }
 
 pub fn shadowed_globals(global_dir: &Path, local_dir: &Path) -> BTreeSet<String> {
-    let local = local_names(local_dir);
-    list_skills(global_dir)
-        .iter()
-        .flat_map(|folder| skill_names(global_dir, folder))
+    let local = names_in(local_dir);
+    names_in(global_dir)
+        .into_iter()
         .filter(|n| local.contains(n))
         .collect()
 }
 
 pub fn list_globals(settings_file: &Path, global_dir: &Path, local_dir: &Path) -> Vec<GlobalSkill> {
-    let shadowed = local_names(local_dir);
+    let shadowed = names_in(local_dir);
     let overrides = read_overrides(settings_file);
     let mut out: Vec<GlobalSkill> = Vec::new();
     for folder in list_skills(global_dir) {
@@ -709,6 +826,47 @@ mod tests {
         skill(&l, "three");
         let s = shadowed_globals(&g, &l);
         assert_eq!(s.into_iter().collect::<Vec<_>>(), vec!["two".to_string()]);
+    }
+
+    #[test]
+    fn inherited_skills_come_from_parents_up_to_the_git_root() {
+        let d = tmp("inherited");
+        let repo = d.join("repo");
+        let project = repo.join("mid").join("app");
+        let (g, l) = (d.join("g"), project.join(".claude").join("skills"));
+        skill(&d.join(".claude/skills"), "above-root");
+        skill(&repo.join(".claude/skills"), "far");
+        skill(&repo.join(".claude/skills"), "dup");
+        skill(&repo.join(".claude/skills"), "shared");
+        skill(&repo.join("mid/.claude/skills"), "dup");
+        skill(&repo.join("mid/.claude/skills"), "own");
+        skill(&l, "own");
+        skill(&g, "shared");
+        let f = project.join(".claude").join("settings.json");
+        assert!(list_inherited(&f, &project, &g, &l).is_empty(), "no repo");
+
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        assert!(list_inherited(&f, &repo, &g, &l).is_empty(), "at the root");
+        let list = list_inherited(&f, &project, &g, &l);
+        let names: Vec<_> = list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["dup", "far", "shared"]);
+        assert_eq!(list[0].source, repo.join("mid"));
+        assert!(list[1].enabled && !list[1].global_clash);
+        assert!(!list[2].enabled && list[2].global_clash);
+
+        set_override(&f, "own", true).unwrap();
+        sync_inherited(&f, &project, &g, &l).unwrap();
+        let o = read_overrides(&f);
+        assert_eq!(o.keys().collect::<Vec<_>>(), ["dup", "far"]);
+
+        set_override(&f, "shared", true).unwrap();
+        restore_inherited(&f, &project, &g, Some("far")).unwrap();
+        assert_eq!(
+            read_overrides(&f).keys().collect::<Vec<_>>(),
+            ["dup", "shared"]
+        );
+        restore_inherited(&f, &project, &g, None).unwrap();
+        assert_eq!(read_overrides(&f).keys().collect::<Vec<_>>(), ["shared"]);
     }
 
     #[test]
