@@ -65,6 +65,7 @@ pub struct SkillsPage {
     market_scroll: SmoothScroll,
     pool_scroll: SmoothScroll,
     globals_scroll: SmoothScroll,
+    inherited_scroll: SmoothScroll,
     _subs: Vec<Subscription>,
 }
 
@@ -76,6 +77,8 @@ const LIST_MAX_H: f32 = 560.0;
 const INSTALLED_MAX_H: f32 = 560.0;
 
 const GLOBALS_MAX_H: f32 = 420.0;
+
+const INHERITED_MAX_H: f32 = 420.0;
 
 fn field(input: &Entity<TextInput>) -> impl IntoElement {
     div()
@@ -335,6 +338,7 @@ impl SkillsPage {
             market_scroll: SmoothScroll::new(),
             pool_scroll: SmoothScroll::new(),
             globals_scroll: SmoothScroll::new(),
+            inherited_scroll: SmoothScroll::new(),
             _subs: subs,
         }
     }
@@ -1168,7 +1172,7 @@ impl SkillsPage {
                         move |on, _, cx| {
                             if !is_busy {
                                 let n = toggle_name.clone();
-                                store.update(cx, |s, cx| s.set_global_enabled(n, on, cx));
+                                store.update(cx, |s, cx| s.set_skill_enabled(n, on, cx));
                             }
                         },
                     ))
@@ -1209,6 +1213,8 @@ impl SkillsPage {
                 .children(global_rows),
             window,
         );
+
+        let inherited_group = self.inherited_group(window, cx);
 
         div()
             .flex()
@@ -1252,7 +1258,100 @@ impl SkillsPage {
                     })
                     .child(globals_list)
             })
+            .children(inherited_group)
             .into_any_element()
+    }
+
+    fn inherited_group(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let skills = self.stores.skills.read(cx);
+        let manifest = skills.snapshot.manifest.as_ref()?;
+        let (isolate, stop) = (manifest.isolate, manifest.stop_inheritance);
+        let inherited = skills.snapshot.inherited.clone();
+        if inherited.is_empty() && !stop {
+            return None;
+        }
+        let is_busy = skills.busy.is_some();
+        let store = self.stores.skills.clone();
+        let count = inherited.len();
+        let rows: Vec<AnyElement> = inherited
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let locked = is_busy || stop || s.global_clash;
+                let store = store.clone();
+                let toggle_name = s.name.clone();
+                let note = s.global_clash.then(|| {
+                    t(if isolate {
+                        "skills.inherited.global_same_name"
+                    } else {
+                        "skills.inherited.global_runs"
+                    })
+                });
+                row_base(i)
+                    .when(locked, |d| d.opacity(0.5))
+                    .child(checkbox(
+                        gpui::SharedString::from(format!("inherited-skill-{}", s.name)),
+                        s.name.clone(),
+                        s.enabled,
+                        move |on, _, cx| {
+                            if !locked {
+                                let n = toggle_name.clone();
+                                store.update(cx, |s, cx| s.set_skill_enabled(n, on, cx));
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.0))
+                            .text_color(theme::text_muted())
+                            .children(
+                                [s.description, s.source.display().to_string()]
+                                    .into_iter()
+                                    .chain(note)
+                                    .filter(|l| !l.is_empty())
+                                    .map(|l| div().truncate().child(l)),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let list = self.inherited_scroll.framed(
+            div()
+                .id("skills-inherited")
+                .flex()
+                .flex_col()
+                .max_h(px(INHERITED_MAX_H))
+                .children(rows),
+            window,
+        );
+
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(group_heading(t("skills.group.inherited"), count))
+                .child(div().when(is_busy, |d| d.opacity(0.5)).child(checkbox(
+                    "skills-stop-inheritance",
+                    t("skills.stop_inheritance"),
+                    stop,
+                    move |on, _, cx| {
+                        if !is_busy {
+                            store.update(cx, |s, cx| s.set_stop_inheritance(on, cx));
+                        }
+                    },
+                )))
+                .child(list)
+                .into_any_element(),
+        )
     }
 }
 

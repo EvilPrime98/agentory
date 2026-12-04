@@ -208,10 +208,21 @@ impl SkillsStore {
         });
     }
 
-    pub fn set_global_enabled(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
-        let label = t_args("skills.busy.toggle_global", &[("name", &name)]);
+    pub fn set_skill_enabled(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
+        let label = t_args("skills.busy.toggle_skill", &[("name", &name)]);
         self.mutate(label, false, cx, move |dir| async move {
-            spm::set_global_enabled(&dir, &name, enabled).await
+            spm::set_skill_enabled(&dir, &name, enabled).await
+        });
+    }
+
+    pub fn set_stop_inheritance(&mut self, stop: bool, cx: &mut Context<Self>) {
+        let label = if stop {
+            t("skills.busy.stop_inheritance")
+        } else {
+            t("skills.busy.allow_inheritance")
+        };
+        self.mutate(label, false, cx, move |dir| async move {
+            spm::set_stop_inheritance(&dir, stop).await
         });
     }
 
