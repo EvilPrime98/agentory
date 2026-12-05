@@ -48,6 +48,13 @@ one is waiting on you. Agentory puts them in one place and tells you.
   status. Click a worker to steer it, drag a skill onto one, or use the shared task board: a foreman
   drafts a task plan from a GitHub issue or markdown file for one-click approval, workers claim
   tasks, and a finished write task opens a PR into `dev`.
+- **Waiting on you.** Every time Claude finishes or asks something, the session is listed at the top
+  of the sidebar and gets a recap card (goal, last result, what you have to do) until you reply,
+  dismiss it or close the session. The list survives restarts. AI summaries are opt-in under
+  **Settings**: they run `claude` with a small model, so they spend usage and send the end of the
+  conversation to it again.
+- **Parked ideas.** `Ctrl+Alt+I` saves a one-line idea without leaving what you are doing. Parked
+  ideas start a session when you choose; agents never pick them up.
 - **Voice dictation.** Optional, fully local (Whisper); toggle it with `Ctrl+Alt+M`.
 - **Leaves your setup alone.** Status comes from hooks injected with
   `claude --settings <generated file>`, so tracking a session edits none of your Claude settings, and
@@ -99,6 +106,7 @@ folder or in a new worktree.
 | `Ctrl+Alt+T` | Open a terminal in the selected project |
 | `Ctrl+Alt+M` | Toggle voice dictation in the active session |
 | `Ctrl+Alt+N` | New agent session in the project on screen, else the selected one |
+| `Ctrl+Alt+I` | Park an idea |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous session |
 | `F11` | Fullscreen |
 | `Ctrl+Shift+V` or `Shift+Insert` | Paste |

@@ -106,6 +106,12 @@ pub const SETTINGS: &[Setting] = &[
         description: "Toast when a session needs input or finishes.",
     },
     Setting {
+        key: "ai-summaries",
+        field: "aiSummaries",
+        kind: Kind::Bool,
+        description: "Summarise sessions waiting on you with a small Claude model. Costs usage and sends the end of the conversation to a model again.",
+    },
+    Setting {
         key: "fullscreen-agents",
         field: "fullscreenAgents",
         kind: Kind::Bool,
@@ -119,6 +125,12 @@ pub const SETTINGS: &[Setting] = &[
             max: MAX_FONT,
         },
         description: "Terminal font size in points.",
+    },
+    Setting {
+        key: "shortcut-capture-idea",
+        field: "shortcutCaptureIdea",
+        kind: Kind::Shortcut,
+        description: "Park an idea for later.",
     },
     Setting {
         key: "shortcut-toggle-fullscreen",

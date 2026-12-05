@@ -30,6 +30,7 @@ use crate::ui::components::tooltip::tooltip;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::project_rename;
+use crate::ui::shell::inbox::Inbox;
 use crate::ui::theme;
 
 const REPO_URL: &str = "https://github.com/EvilPrime98/agentory";
@@ -169,6 +170,7 @@ pub struct Sidebar {
     route: Route,
     search: gpui::Entity<TextInput>,
     scrollbar: Scrollbar,
+    inbox: gpui::Entity<Inbox>,
 }
 
 struct ProjectMenu {
@@ -228,7 +230,13 @@ impl Sidebar {
             cx.notify();
         })
         .detach();
+        let inbox = cx.new(|cx| Inbox::new(stores.clone(), cx));
+        cx.subscribe(&inbox, |_, _, ev: &Navigate, cx| {
+            cx.emit(Navigate(ev.0.clone()))
+        })
+        .detach();
         Self {
+            inbox,
             search,
             scrollbar: Scrollbar::new(),
             stores,
@@ -1994,6 +2002,7 @@ impl Render for Sidebar {
             .bg(theme::bg_sidebar())
             .border_r_1()
             .border_color(theme::sidebar_border())
+            .child(self.inbox.clone())
             .child(
                 div()
                     .flex()

@@ -21,6 +21,7 @@ use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::segmented::segmented;
 use crate::ui::components::spinner::spinner;
 use crate::ui::icons::{Icon, icon};
+use crate::ui::recap::recap_card;
 use crate::ui::theme;
 
 pub struct SessionsPage {
@@ -39,6 +40,7 @@ impl SessionsPage {
         cx.observe(&stores.projects, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&stores.speech, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.focus, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.prefs, |_, _, cx| cx.notify()).detach();
         Self {
             stores,
@@ -50,15 +52,10 @@ impl SessionsPage {
 
 impl Render for SessionsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let live: Vec<String> = self
-            .stores
-            .sessions
-            .read(cx)
-            .items
-            .iter()
-            .map(|s| s.id.clone())
-            .collect();
-        self.chats.retain(|id, _| live.contains(id));
+        let sessions = self.stores.sessions.read(cx);
+        self.chats.retain(|id, chat| {
+            sessions.get(id).and_then(|s| s.claude_id.as_deref()) == Some(chat.read(cx).claude_id())
+        });
 
         let current = self.stores.sessions.read(cx).active_session().map(|s| {
             let chat = (s.view == SessionView::Chat && s.kind.is_agent())
@@ -193,6 +190,13 @@ impl Render for SessionsPage {
             }
             None => self.focused = None,
         }
+        let recap = self
+            .stores
+            .sessions
+            .read(cx)
+            .active_session()
+            .and_then(|s| s.claude_id.as_deref())
+            .and_then(|id| recap_card(&self.stores, id, cx));
         let selected_project = self.stores.projects.read(cx).selected.clone();
         let has_projects = !self.stores.projects.read(cx).items.is_empty();
 
@@ -203,6 +207,7 @@ impl Render for SessionsPage {
             .min_w_0()
             .min_h_0()
             .children(header)
+            .children(recap)
             .child(match body {
                 Some(body) => div()
                     .relative()

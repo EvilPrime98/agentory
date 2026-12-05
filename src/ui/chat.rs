@@ -43,12 +43,12 @@ enum Entry {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Prompt {
+pub(crate) enum Prompt {
     Permission { question: String, detail: String },
     Other,
 }
 
-fn detect_prompt(screen: &str) -> Option<Prompt> {
+pub(crate) fn detect_prompt(screen: &str) -> Option<Prompt> {
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let strip = |l: &str| {
         l.trim_start_matches(['❯', '>', '│', '╭', '╰', ' '])
@@ -88,6 +88,7 @@ fn detect_prompt(screen: &str) -> Option<Prompt> {
 pub struct ChatView {
     stores: Stores,
     session_id: String,
+    claude_id: String,
     terminal: Entity<Terminal>,
     entries: Vec<Entry>,
     expanded: HashSet<String>,
@@ -143,8 +144,9 @@ impl ChatView {
                 cx.notify();
             });
         });
+        let tailed = claude_id.clone();
         let task = cx.spawn(async move |this, cx| {
-            let mut tail = Tail::new(claude_id);
+            let mut tail = Tail::new(tailed);
             loop {
                 let (back, items) = cx
                     .background_executor()
@@ -174,6 +176,7 @@ impl ChatView {
         Self {
             stores,
             session_id,
+            claude_id,
             terminal,
             entries: Vec::new(),
             expanded: HashSet::new(),
@@ -193,6 +196,10 @@ impl ChatView {
             _task: task,
             _subs: [sub, observe],
         }
+    }
+
+    pub fn claude_id(&self) -> &str {
+        &self.claude_id
     }
 
     fn status(&self, cx: &gpui::App) -> SessionStatus {

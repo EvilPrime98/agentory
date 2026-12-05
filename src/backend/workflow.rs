@@ -352,6 +352,18 @@ fn is_script(program: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
+pub(crate) fn program_command(program: &str) -> Command {
+    let resolved =
+        crate::platform::pty::resolve_program(program).unwrap_or_else(|| PathBuf::from(program));
+    if is_script(&resolved) {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/c").arg(&resolved);
+        c
+    } else {
+        Command::new(&resolved)
+    }
+}
+
 pub async fn run_step(
     program: &str,
     dir: &Path,
@@ -360,15 +372,7 @@ pub async fn run_step(
     allowed_tools: &str,
     cancel: Arc<Notify>,
 ) -> StepOutcome {
-    let resolved =
-        crate::platform::pty::resolve_program(program).unwrap_or_else(|| PathBuf::from(program));
-    let mut cmd = if is_script(&resolved) {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/c").arg(&resolved);
-        c
-    } else {
-        Command::new(&resolved)
-    };
+    let mut cmd = program_command(program);
     cmd.arg("-p").arg("--permission-mode").arg("acceptEdits");
     let tools: Vec<&str> = allowed_tools.split_whitespace().collect();
     if !tools.is_empty() {

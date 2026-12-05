@@ -19,6 +19,7 @@ use crate::state::{Stores, sessions};
 use crate::ui::app_loader::app_loader;
 use crate::ui::command_editor::{self, CommandEditor};
 use crate::ui::confirm::{self, ConfirmHost, ConfirmOptions};
+use crate::ui::idea_capture::{self, IdeaCapture};
 use crate::ui::pages::claude_settings::ClaudeSettingsPage;
 use crate::ui::pages::context::ContextPage;
 use crate::ui::pages::doc_preview::DocPreviewPage;
@@ -52,7 +53,8 @@ actions!(
         NewSession,
         NextSession,
         PrevSession,
-        ToggleMicrophone
+        ToggleMicrophone,
+        CaptureIdea
     ]
 );
 
@@ -74,6 +76,7 @@ pub fn bind_keys(cx: &mut App, prefs: &Prefs) {
         gpui::KeyBinding::new(&combo("shortcut-toggle-microphone"), ToggleMicrophone, None),
         gpui::KeyBinding::new(&combo("shortcut-next-session"), NextSession, None),
         gpui::KeyBinding::new(&combo("shortcut-prev-session"), PrevSession, None),
+        gpui::KeyBinding::new(&combo("shortcut-capture-idea"), CaptureIdea, None),
         #[cfg(target_os = "macos")]
         gpui::KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
     ]);
@@ -179,6 +182,7 @@ pub struct AppRoot {
     confirm: Entity<ConfirmHost>,
     command_editor: Entity<CommandEditor>,
     project_rename: Entity<ProjectRename>,
+    idea_capture: Entity<IdeaCapture>,
     page: Page,
     _page_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -207,6 +211,7 @@ impl AppRoot {
         let confirm = confirm::init(cx);
         let command_editor = command_editor::init(cx);
         let project_rename = project_rename::init(cx);
+        let idea_capture = idea_capture::init(cx);
         cx.set_global(stores.clone());
         crate::state::dispatch::watch(stores.clone(), cx);
 
@@ -279,6 +284,7 @@ impl AppRoot {
             confirm,
             command_editor,
             project_rename,
+            idea_capture,
             page: Page::Sessions(cx.new(|cx| SessionsPage::new(cx.global::<Stores>().clone(), cx))),
             _page_subs: Vec::new(),
             _subs: subs,
@@ -434,6 +440,10 @@ impl AppRoot {
     fn route_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_window_title(window);
         let route = self.history.current().clone();
+        let on_sessions = route == Route::Sessions;
+        self.stores
+            .sessions
+            .update(cx, |s, _| s.page_visible = on_sessions);
         self.sidebar.update(cx, |s, cx| s.set_route(route, cx));
         self.build_page(window, cx);
         cx.notify();
@@ -645,6 +655,16 @@ impl AppRoot {
         };
     }
 
+    fn current_project(&self, cx: &App) -> Option<String> {
+        let projects = self.stores.projects.read(cx);
+        let on_screen = matches!(self.history.current(), Route::Sessions)
+            .then(|| self.stores.sessions.read(cx).active_session())
+            .flatten()
+            .map(|s| &s.project_id)
+            .filter(|id| projects.get(id).is_some());
+        on_screen.or(projects.selected.as_ref()).cloned()
+    }
+
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let was_open = !self.stores.prefs.read(cx).prefs.sidebar_collapsed;
         let anim = PanelAnim::toggle(self.sidebar_anim, was_open);
@@ -753,13 +773,7 @@ impl Render for AppRoot {
                 }
             }))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
-                let projects = this.stores.projects.read(cx);
-                let on_screen = matches!(this.history.current(), Route::Sessions)
-                    .then(|| this.stores.sessions.read(cx).active_session())
-                    .flatten()
-                    .map(|s| &s.project_id)
-                    .filter(|id| projects.get(id).is_some());
-                let Some(id) = on_screen.or(projects.selected.as_ref()).cloned() else {
+                let Some(id) = this.current_project(cx) else {
                     return;
                 };
                 this.stores.projects.update(cx, |p, cx| p.select(&id, cx));
@@ -774,6 +788,10 @@ impl Render for AppRoot {
                 if let Some(id) = active {
                     this.stores.speech.update(cx, |s, cx| s.toggle(&id, cx));
                 }
+            }))
+            .on_action(cx.listener(|this, _: &CaptureIdea, window, cx| {
+                let project = this.current_project(cx).unwrap_or_else(|| GLOBAL_ID.into());
+                idea_capture::open(&project, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextSession, _, cx| {
                 this.stores.sessions.update(cx, |s, cx| s.cycle(true, cx));
@@ -828,6 +846,7 @@ impl Render for AppRoot {
             .child(self.toasts.clone())
             .child(self.command_editor.clone())
             .child(self.project_rename.clone())
+            .child(self.idea_capture.clone())
             .child(self.confirm.clone())
             .when(self.loading, |s| {
                 s.child(app_loader(t("app.checking_tools")))

@@ -394,6 +394,79 @@ pub fn parse_chat_line(line: &str) -> Vec<ChatItem> {
     }
 }
 
+const RECAP_TAIL: u64 = 4 * WINDOW;
+const MAX_RECAP_CHARS: usize = 200;
+const MAX_EXCERPT_MESSAGE: usize = 1500;
+const MAX_EXCERPT: usize = 8000;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Recap {
+    pub goal: String,
+    pub result: String,
+    pub question: Option<String>,
+    pub excerpt: String,
+}
+
+pub fn recap(id: &str) -> Option<Recap> {
+    recap_at(&find_file(id)?)
+}
+
+fn last_chars(text: &str, max: usize) -> &str {
+    match text.char_indices().rev().nth(max.saturating_sub(1)) {
+        Some((at, _)) => &text[at..],
+        None => text,
+    }
+}
+
+fn closing_question(message: &str) -> Option<String> {
+    let line = message.lines().rev().find(|l| !l.trim().is_empty())?;
+    let line = line.trim().trim_end_matches(['*', '_', ' ']);
+    let body = line.strip_suffix('?')?;
+    let start = body.rfind(". ").map_or(0, |at| at + 2);
+    Some(truncate(&line[start..], MAX_RECAP_CHARS))
+}
+
+fn recap_at(path: &Path) -> Option<Recap> {
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let head = read_window(&mut file, 0, WINDOW);
+    let from = size.saturating_sub(RECAP_TAIL);
+    let tail = read_window(&mut file, from, RECAP_TAIL);
+    let mut parsed = Parsed::default();
+    parse_chunk(&head, &mut parsed);
+    let mut latest = Parsed::default();
+    parse_chunk(&tail, &mut latest);
+    let goal = latest
+        .title
+        .or(parsed.title)
+        .or(parsed.first_prompt)
+        .unwrap_or_default();
+
+    let mut last = None;
+    let mut messages = Vec::new();
+    for item in tail.lines().flat_map(parse_chat_line) {
+        let (who, text) = match item {
+            ChatItem::User(text) => ("User", text),
+            ChatItem::Assistant(text) => {
+                last = Some(text.clone());
+                ("Claude", text)
+            }
+            _ => continue,
+        };
+        messages.push(format!("{who}: {}", last_chars(&text, MAX_EXCERPT_MESSAGE)));
+    }
+    let excerpt = messages.join("\n\n");
+    Some(Recap {
+        goal: truncate(&goal, MAX_RECAP_CHARS),
+        result: last
+            .as_deref()
+            .map(|t| truncate(t, MAX_RECAP_CHARS))
+            .unwrap_or_default(),
+        question: last.as_deref().and_then(closing_question),
+        excerpt: last_chars(&excerpt, MAX_EXCERPT).to_string(),
+    })
+}
+
 pub fn find_file(id: &str) -> Option<PathBuf> {
     let root = claude_dir()?.join("projects");
     let name = format!("{id}.jsonl");
@@ -697,6 +770,43 @@ mod tests {
         assert!(tail.take_reset());
         assert!(!tail.take_reset());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recap_takes_the_goal_the_last_message_and_its_question() {
+        let path = std::env::temp_dir().join(format!("agentory-recap-{}", std::process::id()));
+        let said = |text: &str| {
+            serde_json::json!({
+                "type": "assistant",
+                "message": { "content": [{ "type": "text", "text": text }] }
+            })
+            .to_string()
+        };
+        fs::write(
+            &path,
+            [
+                user("fix the login redirect"),
+                said("looking"),
+                user("go on"),
+                said("Patched, 2 tests fail.\n\nThat is expected. Update the tests?"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let recap = recap_at(&path).unwrap();
+        assert_eq!(recap.goal, "fix the login redirect");
+        assert!(recap.result.starts_with("Patched, 2 tests fail."));
+        assert_eq!(recap.question.as_deref(), Some("Update the tests?"));
+        assert!(recap.excerpt.starts_with("User: fix the login redirect"));
+        assert!(recap.excerpt.contains("Claude: looking"));
+        fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_statement_is_not_a_question() {
+        assert_eq!(closing_question("Done?\nAll tests pass."), None);
+        assert_eq!(last_chars("abc\u{e9}", 2), "c\u{e9}");
+        assert_eq!(last_chars("ab", 5), "ab");
     }
 
     #[test]
