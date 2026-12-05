@@ -2,16 +2,16 @@
 //! the hooks (see `platform::status`).
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Window};
 
 use crate::app::AppRoot;
 use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
 use crate::backend::transcripts;
 use crate::i18n::{t, t_args};
-use crate::model::{Project, SessionStatus, new_id};
+use crate::model::{HookEvent, Project, SessionStatus, new_id};
 use crate::platform::pty::{self, SpawnSpec};
 use crate::platform::shells::{self, Shell};
 use crate::platform::{notify, status};
@@ -19,7 +19,9 @@ use crate::route::Route;
 use crate::runtime;
 use crate::selfbuild::upstream;
 use crate::state::Stores;
+use crate::state::focus::{FocusSignal, Item, Waiting};
 use crate::state::prefs::{Prefs, SessionView};
+use crate::ui::chat::{Prompt, detect_prompt};
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::terminal::{Terminal, TerminalExited, TerminalTitle};
 use crate::ui::toast;
@@ -141,6 +143,8 @@ pub struct Session {
     pub claude_id: Option<String>,
     pub view: SessionView,
     pub status: SessionStatus,
+    applied_event_at: Option<SystemTime>,
+    answers_when_asked: Option<u64>,
     pub terminal: Entity<Terminal>,
     _exit_sub: Subscription,
     _title_sub: Subscription,
@@ -153,7 +157,10 @@ pub struct SessionsStore {
     pub revision: u64,
     /// Whether the app window is in the foreground (toasts go to Windows when it is not).
     pub app_active: bool,
+    pub page_visible: bool,
 }
+
+impl EventEmitter<FocusSignal> for SessionsStore {}
 
 impl SessionsStore {
     /// Apply a font size to every session's terminal.
@@ -178,6 +185,7 @@ impl SessionsStore {
             active: None,
             revision: 0,
             app_active: true,
+            page_visible: true,
         }
     }
 
@@ -408,6 +416,8 @@ impl SessionsStore {
             claude_id: Some(claude_id),
             view: prefs.default_view,
             status: SessionStatus::Starting,
+            applied_event_at: None,
+            answers_when_asked: None,
             terminal,
             _exit_sub: exit_sub,
             _title_sub: title_sub,
@@ -416,6 +426,10 @@ impl SessionsStore {
         self.revision += 1;
         cx.notify();
         if let Some(text) = input {
+            cx.emit(FocusSignal::Started {
+                project_id: project.id.clone(),
+                input: text.clone(),
+            });
             self.prefill(&id, text, cx);
         }
         Ok(())
@@ -483,6 +497,8 @@ impl SessionsStore {
             claude_id: None,
             view: SessionView::Terminal,
             status: SessionStatus::Starting,
+            applied_event_at: None,
+            answers_when_asked: None,
             terminal,
             _exit_sub: exit_sub,
             _title_sub: title_sub,
@@ -500,6 +516,11 @@ impl SessionsStore {
         let session = self.items.remove(ix);
         session.terminal.update(cx, |t, _| t.kill());
         status::cleanup(id);
+        if let Some(claude_id) = session.claude_id
+            && self.find_conversation(&claude_id).is_none()
+        {
+            cx.emit(FocusSignal::Handled { claude_id });
+        }
         if self.active.as_deref() == Some(id) {
             self.active = self
                 .items
@@ -516,6 +537,26 @@ impl SessionsStore {
         for id in ids {
             self.close(&id, cx);
         }
+        cx.emit(FocusSignal::ProjectRemoved {
+            project_id: project_id.to_string(),
+        });
+    }
+
+    pub fn find_conversation(&self, claude_id: &str) -> Option<&Session> {
+        let holds = |s: &&Session| s.claude_id.as_deref() == Some(claude_id);
+        self.items
+            .iter()
+            .filter(holds)
+            .find(|s| s.status != SessionStatus::Exited)
+            .or_else(|| self.items.iter().find(holds))
+    }
+
+    pub fn watching(&self, claude_id: &str) -> bool {
+        self.app_active
+            && self.page_visible
+            && self
+                .active_session()
+                .is_some_and(|s| s.claude_id.as_deref() == Some(claude_id))
     }
 
     pub fn kill_all(&mut self, cx: &mut Context<Self>) {
@@ -627,10 +668,100 @@ impl SessionsStore {
             if session.kind == SessionKind::Shell || session.status == SessionStatus::Exited {
                 continue;
             }
-            if let Some(event) = status::read_event(&id) {
-                self.set_status(&id, event.status(), cx);
+            self.follow_clear(&id, cx);
+            self.check_answered(&id, cx);
+            if let Some((event, at)) = status::read_event(&id) {
+                self.apply_event(&id, event, at, cx);
             }
         }
+    }
+
+    fn follow_clear(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(new_id) = status::take_cleared(id) else {
+            return;
+        };
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        s.answers_when_asked = None;
+        s.resume_id = None;
+        if let Some(old) = s.claude_id.replace(new_id) {
+            cx.emit(FocusSignal::Handled { claude_id: old });
+        }
+        self.revision += 1;
+        cx.notify();
+    }
+
+    fn check_answered(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        let answers = s.terminal.read(cx).answers();
+        if s.answers_when_asked.is_none_or(|mark| answers == mark) {
+            return;
+        }
+        s.answers_when_asked = None;
+        if let Some(claude_id) = s.claude_id.clone() {
+            cx.emit(FocusSignal::Handled { claude_id });
+        }
+    }
+
+    fn apply_event(&mut self, id: &str, event: HookEvent, at: SystemTime, cx: &mut Context<Self>) {
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        if s.applied_event_at == Some(at) {
+            return;
+        }
+        s.applied_event_at = Some(at);
+        s.answers_when_asked = None;
+        let waiting = match event {
+            HookEvent::UserPromptSubmit => {
+                if let Some(claude_id) = s.claude_id.clone() {
+                    cx.emit(FocusSignal::Handled { claude_id });
+                }
+                None
+            }
+            HookEvent::Stop => Some((Waiting::Finished, String::new())),
+            HookEvent::Notification => {
+                let terminal = s.terminal.read(cx);
+                let dialog = detect_prompt(&terminal.screen_text());
+                let reminder = s.status == SessionStatus::Idle && dialog.is_none();
+                let answers = terminal.answers();
+                (!reminder).then(|| {
+                    s.answers_when_asked = Some(answers);
+                    match dialog {
+                        Some(Prompt::Permission { question, detail }) => {
+                            let lines: Vec<&str> = detail.lines().collect();
+                            let tail = lines[lines.len().saturating_sub(3)..].join("\n");
+                            (Waiting::Permission, format!("{question}\n{tail}"))
+                        }
+                        _ => (Waiting::Question, String::new()),
+                    }
+                })
+            }
+        };
+        if let Some((kind, prompt)) = waiting
+            && let Some(claude_id) = s.claude_id.clone()
+        {
+            cx.emit(FocusSignal::Turn(Box::new(Item {
+                claude_id,
+                project_id: s.project_id.clone(),
+                session_name: s.name.clone(),
+                cwd: s.cwd.clone(),
+                kind,
+                prompt,
+                since_ms: 0,
+                goal: String::new(),
+                result: String::new(),
+                question: None,
+                summary: None,
+                ephemeral: s.kind == SessionKind::SelfModify,
+                turn: 0,
+                unsummarized: None,
+            })));
+        }
+        self.set_status(id, event.status(), cx);
     }
 }
 
@@ -761,6 +892,24 @@ pub fn resume(resume_id: &str, cwd: PathBuf, fallback_id: &str, cx: &mut App) ->
             false
         }
     }
+}
+
+pub fn open_conversation(claude_id: &str, cwd: PathBuf, project_id: &str, cx: &mut App) -> bool {
+    let stores = cx.global::<Stores>().clone();
+    let live = stores
+        .sessions
+        .read(cx)
+        .find_conversation(claude_id)
+        .filter(|s| s.status != SessionStatus::Exited)
+        .map(|s| (s.id.clone(), s.project_id.clone()));
+    let Some((id, project_id)) = live else {
+        return resume(claude_id, cwd, project_id, cx);
+    };
+    stores
+        .projects
+        .update(cx, |p, cx| p.select(&project_id, cx));
+    stores.sessions.update(cx, |s, cx| s.select(&id, cx));
+    true
 }
 
 /// Where a project terminal starts.

@@ -14,7 +14,7 @@ pub struct Action {
     pub default: &'static str,
 }
 
-pub const ACTIONS: [Action; 8] = [
+pub const ACTIONS: [Action; 9] = [
     Action {
         key: "shortcut-toggle-fullscreen",
         field: "shortcutToggleFullscreen",
@@ -62,6 +62,12 @@ pub const ACTIONS: [Action; 8] = [
         field: "shortcutPrevSession",
         label_key: "settings.shortcuts.prev_session",
         default: "ctrl-shift-tab",
+    },
+    Action {
+        key: "shortcut-capture-idea",
+        field: "shortcutCaptureIdea",
+        label_key: "settings.shortcuts.capture_idea",
+        default: "ctrl-alt-i",
     },
 ];
 
@@ -136,6 +142,7 @@ impl Prefs {
             "shortcut-new-session" => &self.shortcut_new_session,
             "shortcut-next-session" => &self.shortcut_next_session,
             "shortcut-prev-session" => &self.shortcut_prev_session,
+            "shortcut-capture-idea" => &self.shortcut_capture_idea,
             _ => "",
         }
     }
@@ -150,6 +157,7 @@ impl Prefs {
             "shortcut-new-session" => &mut self.shortcut_new_session,
             "shortcut-next-session" => &mut self.shortcut_next_session,
             "shortcut-prev-session" => &mut self.shortcut_prev_session,
+            "shortcut-capture-idea" => &mut self.shortcut_capture_idea,
             _ => return,
         };
         *slot = combo;

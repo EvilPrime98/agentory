@@ -38,6 +38,10 @@ const RESYNC_DELAYS: [Duration; 4] = [
     Duration::from_millis(3000),
 ];
 
+fn is_answer(bytes: &[u8]) -> bool {
+    matches!(bytes, b"\r" | b"\x1b" | b"\x1b[Z" | [b'1'..=b'9'])
+}
+
 /// Emitted once when the child process is gone.
 pub struct TerminalExited;
 
@@ -142,6 +146,7 @@ pub struct Terminal {
     track_h: f32,
     pub exited: bool,
     pub key_input_count: u64,
+    answers: u64,
     title: String,
     link: Option<LinkHit>,
     focus: FocusHandle,
@@ -396,6 +401,7 @@ impl Terminal {
             track_h: 0.0,
             exited: false,
             key_input_count: 0,
+            answers: 0,
             title: String::new(),
             link: None,
             focus: cx.focus_handle(),
@@ -471,9 +477,16 @@ impl Terminal {
         text
     }
 
+    pub fn answers(&self) -> u64 {
+        self.answers
+    }
+
     pub fn send(&mut self, bytes: &[u8]) {
         if self.exited {
             return;
+        }
+        if is_answer(bytes) {
+            self.answers += 1;
         }
         lock(&self.parser).set_scrollback(0);
         self.write_raw(bytes);
@@ -1506,6 +1519,16 @@ mod tests {
 
     fn keys(s: &str, app: bool) -> Option<Vec<u8>> {
         key_bytes(&Keystroke::parse(s).unwrap(), app)
+    }
+
+    #[test]
+    fn only_choosing_keys_answer_a_dialog() {
+        for bytes in [&b"\r"[..], b"\x1b", b"\x1b[Z", b"2"] {
+            assert!(is_answer(bytes), "{bytes:?}");
+        }
+        for bytes in [&b"\x1b[A"[..], b"\x1b[<64;1;1M", b"\x1b[5~", b"a", b"12"] {
+            assert!(!is_answer(bytes), "{bytes:?}");
+        }
     }
 
     #[test]

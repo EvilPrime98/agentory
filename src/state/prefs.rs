@@ -84,6 +84,7 @@ pub struct Prefs {
     pub issue_prompt: String,
     /// Toast (in-app and Windows) when a session needs input or finishes.
     pub notifications: bool,
+    pub ai_summaries: bool,
     /// Launch agent sessions in Claude Code's fullscreen renderer so the prompt sits at the bottom.
     pub fullscreen_agents: bool,
     /// Self-build was enabled: the source is cloned and the first build finished.
@@ -113,6 +114,7 @@ pub struct Prefs {
     pub shortcut_new_session: String,
     pub shortcut_next_session: String,
     pub shortcut_prev_session: String,
+    pub shortcut_capture_idea: String,
 }
 
 impl Prefs {
@@ -179,6 +181,7 @@ impl Default for Prefs {
             send_issue_prompt: false,
             issue_prompt: DEFAULT_ISSUE_PROMPT.into(),
             notifications: true,
+            ai_summaries: false,
             fullscreen_agents: true,
             self_build_enabled: false,
             terminal_font_size: 13.0,
@@ -202,6 +205,7 @@ impl Default for Prefs {
             shortcut_new_session: "ctrl-alt-n".into(),
             shortcut_next_session: "ctrl-tab".into(),
             shortcut_prev_session: "ctrl-shift-tab".into(),
+            shortcut_capture_idea: "ctrl-alt-i".into(),
         }
     }
 }

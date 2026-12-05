@@ -687,6 +687,13 @@ impl SettingsPage {
                     set(|p, v| p.notifications = v),
                 )
                 .into_any_element(),
+                checkbox(
+                    "pref-ai-summaries",
+                    t("settings.sessions.ai_summaries"),
+                    prefs.ai_summaries,
+                    set(|p, v| p.ai_summaries = v),
+                )
+                .into_any_element(),
             ],
             SessionsSection::Prompts => vec![
                 wide_row(

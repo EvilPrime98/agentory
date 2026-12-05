@@ -9,6 +9,7 @@ pub mod git;
 pub mod graphify;
 pub mod scripts;
 pub mod spm;
+pub mod summary;
 pub mod tasks;
 pub mod transcripts;
 pub mod workflow;

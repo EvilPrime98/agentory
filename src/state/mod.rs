@@ -1,6 +1,7 @@
 //! App state: one entity per data domain, reachable everywhere through the [`Stores`] global.
 
 pub mod dispatch;
+pub mod focus;
 pub mod git;
 pub mod plan;
 pub mod prefs;
@@ -20,6 +21,7 @@ use crate::model::Folder;
 /// reach them without threading them through every constructor.
 #[derive(Clone)]
 pub struct Stores {
+    pub focus: Entity<focus::FocusStore>,
     pub git: Entity<git::GitStore>,
     pub prefs: Entity<prefs::PrefsStore>,
     pub projects: Entity<projects::ProjectsStore>,
@@ -83,7 +85,9 @@ impl Stores {
         let speech = cx.new(|cx| {
             crate::speech::controller::SpeechController::new(sessions.clone(), prefs.clone(), cx)
         });
+        let focus = cx.new(|cx| focus::FocusStore::new(sessions.clone(), prefs.clone(), cx));
         Self {
+            focus,
             git: cx.new(|_| git::GitStore::default()),
             prefs,
             selfbuild,

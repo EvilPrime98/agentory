@@ -45,6 +45,9 @@ pub fn run(args: &[String]) -> Option<i32> {
     if area == "bare-hook" {
         return Some(bare_hook());
     }
+    if area == "clear-hook" {
+        return Some(clear_hook());
+    }
     if !matches!(
         area,
         "settings" | "workflow" | "graphify" | "commands" | "project" | "tasks"
@@ -105,6 +108,25 @@ fn bare_hook() -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("agentory bare-hook: {e}");
+            EXIT_FAILURE
+        }
+    }
+}
+
+fn clear_hook() -> i32 {
+    let Ok(session) = std::env::var("AGENTORY_SESSION") else {
+        return 0;
+    };
+    let written = serde_json::from_reader::<_, Value>(std::io::stdin().lock())
+        .map_err(std::io::Error::other)
+        .and_then(|input| {
+            let id = input["session_id"].as_str().unwrap_or_default();
+            crate::platform::status::write_cleared(&session, id)
+        });
+    match written {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("agentory clear-hook: {e}");
             EXIT_FAILURE
         }
     }
