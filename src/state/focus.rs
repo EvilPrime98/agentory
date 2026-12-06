@@ -254,6 +254,9 @@ impl FocusStore {
         let (claude_id, turn) = (item.claude_id.clone(), item.turn);
         self.board.push(item);
         self.changed(cx);
+        if !self.prefs.read(cx).prefs.ai_summaries {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TRANSCRIPT_DELAY).await;
             let id = claude_id.clone();

@@ -43,6 +43,9 @@ fn line(label: String, text: String) -> gpui::Div {
 }
 
 pub fn recap_card(stores: &Stores, claude_id: &str, cx: &App) -> Option<AnyElement> {
+    if !stores.prefs.read(cx).prefs.ai_summaries {
+        return None;
+    }
     let item = stores.focus.read(cx).board.item(claude_id)?;
     let (goal, result) = match &item.summary {
         Some(s) => (s.goal.clone(), s.result.clone()),
