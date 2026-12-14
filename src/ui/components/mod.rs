@@ -2,7 +2,6 @@ pub mod button;
 pub mod checkbox;
 pub mod context_menu;
 pub mod dropdown;
-pub mod focus;
 pub mod fold;
 pub mod markdown;
 pub mod preview;

@@ -1,11 +1,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, FocusHandle, InteractiveElement, ParentElement, SharedString, Stateful,
+    App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
 
-use crate::ui::components::focus::{keep_focus, tabbable};
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -66,8 +65,6 @@ pub fn icon_dropdown(
     labels: Vec<SharedString>,
     selected: usize,
     open: bool,
-    // Tracked by the list, so that focusing it on open puts its items next in the Tab order.
-    list_focus: &FocusHandle,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> gpui::Div {
@@ -76,7 +73,8 @@ pub fn icon_dropdown(
     let hint: SharedString = hint.into();
 
     let toggle = on_toggle.clone();
-    let trigger = tabbable(div().id(ElementId::from(id.clone())))
+    let trigger = div()
+        .id(ElementId::from(id.clone()))
         .size(px(20.0))
         .flex()
         .items_center()
@@ -92,9 +90,7 @@ pub fn icon_dropdown(
         let list = popup_list(&id, labels, selected, on_toggle, Rc::new(on_select))
             .top(px(24.0))
             .right_0()
-            .w(px(ICON_POPUP_W))
-            .track_focus(list_focus)
-            .map(keep_focus);
+            .w(px(ICON_POPUP_W));
         deferred(list).with_priority(2)
     });
 
@@ -124,7 +120,8 @@ fn popup_list(
         .on_mouse_down_out(move |_, window, cx| on_toggle(false, window, cx))
         .children(labels.into_iter().enumerate().map(|(i, label)| {
             let on_select = on_select.clone();
-            tabbable(div().id(ElementId::from(SharedString::from(format!("{id}-{i}")))))
+            div()
+                .id(ElementId::from(SharedString::from(format!("{id}-{i}"))))
                 .flex()
                 .items_center()
                 .h(px(ROW_H))
