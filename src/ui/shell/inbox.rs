@@ -9,7 +9,6 @@ use crate::route::{Navigate, Route};
 use crate::state::Stores;
 use crate::state::focus::{Idea, Item, Waiting, now_ms};
 use crate::state::sessions;
-use crate::ui::components::focus::tabbable;
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -41,7 +40,8 @@ fn icon_button(
     glyph: Icon,
     hint: String,
 ) -> gpui::Stateful<gpui::Div> {
-    tabbable(div().id(id.into()))
+    div()
+        .id(id.into())
         .flex_none()
         .size(px(20.0))
         .flex()
@@ -116,8 +116,8 @@ impl Inbox {
             .rounded(px(6.0))
             .hover(|s| s.bg(theme::hover()))
             .child(
-                tabbable(div().id(SharedString::from(format!("waiting-{claude_id}"))))
-                    .rounded(px(4.0))
+                div()
+                    .id(SharedString::from(format!("waiting-{claude_id}")))
                     .flex()
                     .flex_1()
                     .min_w_0()
@@ -272,7 +272,8 @@ impl Render for Inbox {
             })
             .when(!parked.is_empty(), |s| {
                 s.child(
-                    tabbable(div().id("parked-toggle"))
+                    div()
+                        .id("parked-toggle")
                         .flex()
                         .items_center()
                         .gap(px(4.0))
