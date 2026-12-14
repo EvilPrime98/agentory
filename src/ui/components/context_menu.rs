@@ -6,6 +6,7 @@ use gpui::{
     anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
+use crate::ui::components::focus::tabbable;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
 
@@ -45,6 +46,7 @@ pub fn context_menu(
         .on_mouse_down_out(move |_, window, cx| out_close(window, cx))
         .on_key_down(move |e, window, cx| {
             if e.keystroke.key == "escape" {
+                cx.stop_propagation();
                 key_close(window, cx);
             }
         })
@@ -65,8 +67,7 @@ pub fn context_menu(
         .children(items.into_iter().map(|item| {
             let close = on_close.clone();
             let on_click = item.on_click;
-            div()
-                .id(item.id)
+            tabbable(div().id(item.id))
                 .flex()
                 .items_center()
                 .gap(px(8.0))

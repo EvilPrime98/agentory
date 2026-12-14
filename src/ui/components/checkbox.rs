@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::ui::components::focus::tabbable;
 use crate::ui::theme;
 
 pub fn checkbox(
@@ -33,8 +34,8 @@ pub fn checkbox(
             .text_color(theme::on_accent())
             .child("✓");
     }
-    div()
-        .id(id)
+    tabbable(div().id(id))
+        .rounded(px(4.0))
         .flex()
         .items_start()
         .gap(px(8.0))
