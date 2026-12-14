@@ -54,7 +54,8 @@ actions!(
         NextSession,
         PrevSession,
         ToggleMicrophone,
-        CaptureIdea
+        CaptureIdea,
+        FocusSidebar
     ]
 );
 
@@ -77,6 +78,8 @@ pub fn bind_keys(cx: &mut App, prefs: &Prefs) {
         gpui::KeyBinding::new(&combo("shortcut-next-session"), NextSession, None),
         gpui::KeyBinding::new(&combo("shortcut-prev-session"), PrevSession, None),
         gpui::KeyBinding::new(&combo("shortcut-capture-idea"), CaptureIdea, None),
+        // The usual key for moving between panes; Tab belongs to the terminal.
+        gpui::KeyBinding::new("f6", FocusSidebar, None),
         #[cfg(target_os = "macos")]
         gpui::KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
     ]);
@@ -758,6 +761,13 @@ impl Render for AppRoot {
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
+                if this.stores.prefs.read(cx).prefs.sidebar_collapsed {
+                    this.toggle_sidebar(cx);
+                }
+                this.sidebar
+                    .update(cx, |s, cx| s.toggle_keyboard_focus(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &OpenSkills, window, cx| {
                 let selected = this.stores.projects.read(cx).selected.clone();
                 if let Some(id) = selected {

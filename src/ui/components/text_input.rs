@@ -72,6 +72,11 @@ impl TextInput {
         self
     }
 
+    pub fn tab_stop(mut self) -> Self {
+        self.focus = self.focus.tab_index(0).tab_stop(true);
+        self
+    }
+
     /// Replace the hint shown while empty. Does not notify: call it from the owner's `render`.
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
