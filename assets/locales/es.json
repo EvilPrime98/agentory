@@ -781,7 +781,7 @@
   "orchestrator.collapse": "Plegar",
   "orchestrator.empty": "Pulsa el atajo o el micrófono y di lo que quieres hacer.",
   "orchestrator.say": "Di «confirmar» o «cancelar», o haz clic.",
-  "orchestrator.notice": "{session} {state} · {project}",
+  "orchestrator.notice": "{session} {state} en {project}",
   "orchestrator.dialog": "El orquestador muestra un diálogo: respóndelo en su terminal.",
   "orchestrator.stopped": "La sesión del orquestador ha terminado.",
   "orchestrator.dictation_off": "Activa el dictado por voz en Ajustes para hablar con el orquestador.",

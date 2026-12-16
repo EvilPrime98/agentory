@@ -781,7 +781,7 @@
   "orchestrator.collapse": "Collapse",
   "orchestrator.empty": "Press the hotkey or the mic and say what you want done.",
   "orchestrator.say": "Say “confirm” or “cancel”, or click.",
-  "orchestrator.notice": "{session} {state} · {project}",
+  "orchestrator.notice": "{session} {state} in {project}",
   "orchestrator.dialog": "The orchestrator is showing a dialog: answer it in its terminal.",
   "orchestrator.stopped": "The orchestrator session ended.",
   "orchestrator.dictation_off": "Turn on voice dictation in Settings to talk to the orchestrator.",
