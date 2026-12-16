@@ -9,6 +9,7 @@ agentory graphify <command>
 agentory commands <command>
 agentory project <command>
 agentory tasks <command>
+agentory app <command>
 ```
 
 Any other invocation of `agentory` launches the desktop app.
@@ -239,3 +240,19 @@ The shared task board of a project, stored in `.agentory/tasks.json` and shown i
 | `agentory tasks release ID` | Put a claimed task back on the board. Only its assignee can. |
 
 Error codes: `not_found`, `taken`, `not_owner`, `closed`, `invalid`, `usage`, `io`. The board file is locked while it is rewritten, so concurrent claims never give one task to two agents.
+
+## `agentory app`
+
+Drives the running app. It works only inside the [voice orchestrator](adr/0034-voice-orchestrator-is-a-limited-claude-session.md) session, which gets a loopback address and a key in `AGENTORY_CONTROL` and `AGENTORY_CONTROL_KEY`. Turn the orchestrator on with `agentory settings set voice-orchestrator true`; `ctrl-alt-o` opens its panel and toggles the microphone.
+
+| Command | Description |
+| --- | --- |
+| `agentory app state` | Page, selected project and active session. |
+| `agentory app projects` | Projects with their ids. |
+| `agentory app open PAGE [--project P]` | `sessions`, `settings`, `claude-settings`, `skills`, `docs`, `git`, `github`, `history`, `workflows`, `graphify` or `office`. |
+| `agentory app session list\|show\|new\|prompt\|select\|close` | Read, start, prompt, switch and close sessions. |
+| `agentory app session approve\|deny\|answer` | Answer another agent's dialog. |
+| `agentory app skill list\|search\|install\|enable\|disable\|remove` | Manage a project's skills. |
+| `agentory app command list\|run\|stop` | Run custom and detected commands in a terminal. |
+
+The app asks the user before closing a working session, approving a permission, installing or removing a skill. In the orchestrator session it also asks before `commands add|set|rm`, `workflow apply|delete`, `workflow step rm` and changing `claude-command`.
