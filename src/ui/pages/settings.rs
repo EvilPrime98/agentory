@@ -139,7 +139,7 @@ fn capitalize(word: &str) -> String {
     })
 }
 
-fn pretty_combo(combo: &str) -> String {
+pub(crate) fn pretty_combo(combo: &str) -> String {
     combo
         .split('-')
         .map(capitalize)

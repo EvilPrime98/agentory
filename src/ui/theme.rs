@@ -273,6 +273,22 @@ pub fn btn_active() -> Rgba {
     pick(rgb(0x262626), rgb(0xe6e2da))
 }
 
+pub fn glass() -> Rgba {
+    pick(rgba(0x1c1c22ad), rgba(0xfbfaf7ad))
+}
+pub fn glass_edge() -> Rgba {
+    pick(rgba(0xffffff24), rgba(0x00000017))
+}
+pub fn glass_highlight() -> Rgba {
+    pick(rgba(0xffffff1f), rgba(0xffffffe6))
+}
+pub fn glass_shadow() -> Rgba {
+    pick(rgba(0x00000080), rgba(0x2a201a33))
+}
+pub fn glass_blur() -> Pixels {
+    px(28.0)
+}
+
 pub fn header_height() -> Pixels {
     px(48.0)
 }
@@ -353,6 +369,16 @@ mod tests {
         // One test mutates the global mode, so both modes are checked in sequence.
         for m in [Mode::Dark, Mode::Light] {
             set_mode(m);
+            // Glass is a translucent tint, so what shows is its blend with the surface under it.
+            let tint = glass();
+            let glassed = [
+                bg_app(),
+                bg_chrome(),
+                bg_panel(),
+                bg_sidebar(),
+                bg_terminal(),
+            ]
+            .map(|under| lerp(under, Rgba { alpha: 1.0, ..tint }, tint.alpha));
             for bg in [
                 bg_app(),
                 bg_chrome(),
@@ -360,7 +386,10 @@ mod tests {
                 bg_sidebar(),
                 bg_terminal(),
                 bg_modal(),
-            ] {
+            ]
+            .into_iter()
+            .chain(glassed)
+            {
                 for (name, fg) in [
                     ("text", text()),
                     ("text_secondary", text_secondary()),
