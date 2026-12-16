@@ -6,6 +6,7 @@ pub mod confirm;
 pub mod editor;
 pub mod icons;
 pub mod idea_capture;
+pub mod orchestrator_panel;
 pub mod pages;
 pub mod project_rename;
 pub mod recap;

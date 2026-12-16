@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod backend;
 mod cli;
+mod control;
 mod i18n;
 mod model;
 mod platform;

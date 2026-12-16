@@ -14,12 +14,14 @@ use crate::model::GLOBAL_ID;
 use crate::platform::pty;
 use crate::route::{GoBack, History, Navigate, Route, window_title};
 use crate::runtime;
+use crate::state::orchestrator::Show;
 use crate::state::prefs::Prefs;
 use crate::state::{Stores, sessions};
 use crate::ui::app_loader::app_loader;
 use crate::ui::command_editor::{self, CommandEditor};
 use crate::ui::confirm::{self, ConfirmHost, ConfirmOptions};
 use crate::ui::idea_capture::{self, IdeaCapture};
+use crate::ui::orchestrator_panel::OrchestratorPanel;
 use crate::ui::pages::claude_settings::ClaudeSettingsPage;
 use crate::ui::pages::context::ContextPage;
 use crate::ui::pages::doc_preview::DocPreviewPage;
@@ -54,7 +56,8 @@ actions!(
         NextSession,
         PrevSession,
         ToggleMicrophone,
-        CaptureIdea
+        CaptureIdea,
+        ToggleOrchestrator
     ]
 );
 
@@ -77,6 +80,7 @@ pub fn bind_keys(cx: &mut App, prefs: &Prefs) {
         gpui::KeyBinding::new(&combo("shortcut-next-session"), NextSession, None),
         gpui::KeyBinding::new(&combo("shortcut-prev-session"), PrevSession, None),
         gpui::KeyBinding::new(&combo("shortcut-capture-idea"), CaptureIdea, None),
+        gpui::KeyBinding::new(&combo("shortcut-orchestrator"), ToggleOrchestrator, None),
         #[cfg(target_os = "macos")]
         gpui::KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
     ]);
@@ -183,6 +187,7 @@ pub struct AppRoot {
     command_editor: Entity<CommandEditor>,
     project_rename: Entity<ProjectRename>,
     idea_capture: Entity<IdeaCapture>,
+    orchestrator_panel: Entity<OrchestratorPanel>,
     page: Page,
     _page_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -218,11 +223,18 @@ impl AppRoot {
         let sidebar = cx.new(|cx| Sidebar::new(stores.clone(), cx));
         let usage_pill = cx.new(|cx| UsagePill::new(stores.clone(), cx));
         let sessions_store = stores.sessions.clone();
+        let orchestrator = stores.orchestrator.clone();
         let bound_shortcuts = stores.prefs.read(cx).prefs.effective_shortcuts();
+        let orchestrator_panel = cx.new(|cx| OrchestratorPanel::new(stores.clone(), cx));
         let subs = vec![
             cx.subscribe_in(&sidebar, window, |this, _, ev: &Navigate, window, cx| {
                 this.navigate(ev.0.clone(), window, cx)
             }),
+            cx.subscribe_in(
+                &stores.orchestrator,
+                window,
+                |this, _, ev: &Show, window, cx| this.navigate(ev.0.clone(), window, cx),
+            ),
             cx.observe(&stores.prefs, |this, prefs, cx| {
                 let prefs = prefs.read(cx).prefs.clone();
                 let bound = prefs.effective_shortcuts();
@@ -270,6 +282,7 @@ impl AppRoot {
             }),
             // Child processes must not outlive the app.
             cx.on_app_quit(move |_, cx| {
+                orchestrator.update(cx, |o, cx| o.shutdown(cx));
                 sessions_store.update(cx, |s, cx| s.kill_all(cx));
                 async {}
             }),
@@ -285,6 +298,7 @@ impl AppRoot {
             command_editor,
             project_rename,
             idea_capture,
+            orchestrator_panel,
             page: Page::Sessions(cx.new(|cx| SessionsPage::new(cx.global::<Stores>().clone(), cx))),
             _page_subs: Vec::new(),
             _subs: subs,
@@ -789,6 +803,11 @@ impl Render for AppRoot {
                     this.stores.speech.update(cx, |s, cx| s.toggle(&id, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &ToggleOrchestrator, _, cx| {
+                this.stores
+                    .orchestrator
+                    .update(cx, |o, cx| o.toggle_mic(cx));
+            }))
             .on_action(cx.listener(|this, _: &CaptureIdea, window, cx| {
                 let project = this.current_project(cx).unwrap_or_else(|| GLOBAL_ID.into());
                 idea_capture::open(&project, window, cx);
@@ -841,7 +860,12 @@ impl Render for AppRoot {
                             ))
                         }),
                     )
-                    .child(content),
+                    .child(content)
+                    .children(
+                        prefs
+                            .voice_orchestrator
+                            .then(|| self.orchestrator_panel.clone()),
+                    ),
             )
             .child(self.toasts.clone())
             .child(self.command_editor.clone())

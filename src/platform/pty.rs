@@ -108,6 +108,9 @@ pub fn spawn(spec: SpawnSpec) -> Result<Spawned> {
     cmd.cwd(&spec.cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // Only the orchestrator gets these, through `spec.env`; never inherit them.
+    cmd.env_remove(crate::control::ADDR_ENV);
+    cmd.env_remove(crate::control::KEY_ENV);
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
