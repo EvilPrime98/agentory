@@ -1,8 +1,10 @@
 //! App state: one entity per data domain, reachable everywhere through the [`Stores`] global.
 
+pub mod control_commands;
 pub mod dispatch;
 pub mod focus;
 pub mod git;
+pub mod orchestrator;
 pub mod plan;
 pub mod prefs;
 pub mod projects;
@@ -23,6 +25,7 @@ use crate::model::Folder;
 pub struct Stores {
     pub focus: Entity<focus::FocusStore>,
     pub git: Entity<git::GitStore>,
+    pub orchestrator: Entity<orchestrator::OrchestratorStore>,
     pub prefs: Entity<prefs::PrefsStore>,
     pub projects: Entity<projects::ProjectsStore>,
     pub review: Entity<review::ReviewStore>,
@@ -86,7 +89,10 @@ impl Stores {
             crate::speech::controller::SpeechController::new(sessions.clone(), prefs.clone(), cx)
         });
         let focus = cx.new(|cx| focus::FocusStore::new(sessions.clone(), prefs.clone(), cx));
+        let orchestrator = cx
+            .new(|cx| orchestrator::OrchestratorStore::new(&sessions, &speech, prefs.clone(), cx));
         Self {
+            orchestrator,
             focus,
             git: cx.new(|_| git::GitStore::default()),
             prefs,

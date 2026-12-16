@@ -1487,6 +1487,7 @@ impl SettingsPage {
                 ),
             ));
         }
+        rows.extend(self.orchestrator_rows(prefs));
         let mut col = div().flex().flex_col().gap(px(12.0)).child(list(rows));
         if let Some(error) = error {
             col = col.child(
@@ -1503,6 +1504,45 @@ impl SettingsPage {
                 .child(t("settings.speech.hotkey")),
         )
         .into_any_element()
+    }
+
+    fn orchestrator_rows(&self, prefs: &Prefs) -> Vec<AnyElement> {
+        const MODELS: [&str; 3] = ["sonnet", "opus", "haiku"];
+        let (enable, model) = (self.stores.clone(), self.stores.clone());
+        let mut rows = vec![
+            checkbox(
+                "pref-orchestrator",
+                t("settings.orchestrator.enable"),
+                prefs.voice_orchestrator,
+                move |value, _, cx| {
+                    enable
+                        .prefs
+                        .update(cx, |p, cx| p.update(cx, |p| p.voice_orchestrator = value));
+                },
+            )
+            .into_any_element(),
+        ];
+        if prefs.voice_orchestrator {
+            rows.push(setting_row(
+                t("settings.orchestrator.model"),
+                Some(t("settings.orchestrator.model_hint").into()),
+                segmented(
+                    "pref-orchestrator-model",
+                    MODELS.iter().map(|m| (*m).into()).collect(),
+                    MODELS
+                        .iter()
+                        .position(|m| *m == prefs.orchestrator_model)
+                        .unwrap_or(0),
+                    move |i, _, cx| {
+                        model.prefs.update(cx, |p, cx| {
+                            p.update(cx, |p| p.orchestrator_model = MODELS[i].into())
+                        });
+                    },
+                )
+                .w_full(),
+            ));
+        }
+        rows
     }
 
     fn data_tab(&self, cx: &Context<Self>) -> AnyElement {

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use gpui::{Context, Entity};
+use gpui::{Context, Entity, EventEmitter};
 
 use super::config::PipelineConfig;
 use super::events::SpeechEvent;
@@ -13,6 +13,17 @@ use crate::state::prefs::PrefsStore;
 use crate::state::sessions::SessionsStore;
 use crate::ui::terminal::Terminal;
 use crate::ui::toast;
+
+pub const ORCHESTRATOR: &str = "orchestrator";
+
+/// What the orchestrator hears; terminal dictation emits nothing.
+pub enum Dictated {
+    Phrase(String),
+    /// The user paused (or turned the microphone off): send what was said.
+    Pause,
+}
+
+impl EventEmitter<Dictated> for SpeechController {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -52,7 +63,7 @@ impl SpeechController {
             let gone = this
                 .session
                 .as_deref()
-                .is_some_and(|id| sessions.read(cx).get(id).is_none());
+                .is_some_and(|id| id != ORCHESTRATOR && sessions.read(cx).get(id).is_none());
             if gone {
                 this.cancel(cx);
             }
@@ -208,7 +219,13 @@ impl SpeechController {
                     self.arm_enter(cx);
                 }
             }
-            SpeechEvent::NoSpeech => self.pending = self.pending.saturating_sub(1),
+            SpeechEvent::NoSpeech => {
+                self.pending = self.pending.saturating_sub(1);
+                // A cough after a phrase disarmed the pause; start counting again.
+                if self.to_orchestrator() && !self.finishing {
+                    self.arm_enter(cx);
+                }
+            }
             SpeechEvent::AudioDropped => {
                 tracing::warn!("speech: dropped audio, recognition is falling behind");
                 if !self.warned_overflow {
@@ -218,6 +235,9 @@ impl SpeechController {
             }
             SpeechEvent::Error(message) => self.fail(message, cx),
             SpeechEvent::Stopped => {
+                if self.to_orchestrator() {
+                    cx.emit(Dictated::Pause);
+                }
                 self.reset();
                 cx.notify();
                 return false;
@@ -234,9 +254,17 @@ impl SpeechController {
             .map(|s| s.terminal.clone())
     }
 
+    fn to_orchestrator(&self) -> bool {
+        self.session.as_deref() == Some(ORCHESTRATOR)
+    }
+
     fn paste(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         if text.trim().is_empty() {
             return false;
+        }
+        if self.to_orchestrator() {
+            cx.emit(Dictated::Phrase(text.trim().to_string()));
+            return true;
         }
         let Some(terminal) = self.terminal(cx) else {
             return false;
@@ -247,14 +275,11 @@ impl SpeechController {
 
     fn arm_enter(&mut self, cx: &mut Context<Self>) {
         let prefs = &self.prefs.read(cx).prefs;
-        if !prefs.speech_auto_enter {
+        let delay = Duration::from_millis(u64::from(prefs.speech_auto_enter_ms));
+        let typed = self.terminal(cx).map(|t| t.read(cx).key_input_count);
+        if !self.to_orchestrator() && (!prefs.speech_auto_enter || typed.is_none()) {
             return;
         }
-        let delay = Duration::from_millis(u64::from(prefs.speech_auto_enter_ms));
-        let Some(terminal) = self.terminal(cx) else {
-            return;
-        };
-        let typed = terminal.read(cx).key_input_count;
         self.enter_gen += 1;
         self.enter_armed = true;
         let token = self.enter_gen;
@@ -266,9 +291,11 @@ impl SpeechController {
                 }
                 this.enter_armed = false;
                 let idle = !this.speaking && this.pending == 0 && !this.finishing;
-                if let Some(terminal) = this.terminal(cx).filter(|_| idle) {
+                if idle && this.to_orchestrator() {
+                    cx.emit(Dictated::Pause);
+                } else if let Some(terminal) = this.terminal(cx).filter(|_| idle) {
                     terminal.update(cx, |t, _| {
-                        if t.key_input_count == typed {
+                        if Some(t.key_input_count) == typed {
                             t.send(b"\r");
                         }
                     });

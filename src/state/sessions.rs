@@ -33,7 +33,7 @@ const MAX_TITLE_CHARS: usize = 40;
 const PREFILL_DELAY: Duration = Duration::from_millis(2500);
 const SUBMIT_DELAY: Duration = Duration::from_millis(400);
 
-fn new_uuid() -> String {
+pub fn new_uuid() -> String {
     use sha2::{Digest, Sha256};
     let seed = format!("{}{}", new_id("u"), std::process::id());
     let mut b: [u8; 16] = Sha256::digest(seed.as_bytes())[..16]
@@ -951,11 +951,14 @@ pub fn begin_shell(project_id: &str, shell: Option<&str>, dir: ShellDir, cx: &mu
     }
 }
 
-pub fn begin_command(project_id: &str, command: &str, shell: Option<&str>, cx: &mut App) {
+pub fn begin_command(
+    project_id: &str,
+    command: &str,
+    shell: Option<&str>,
+    cx: &mut App,
+) -> Option<String> {
     let stores = cx.global::<Stores>().clone();
-    let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
-        return;
-    };
+    let project = stores.projects.read(cx).get(project_id).cloned()?;
     let prefs = stores.prefs.read(cx).prefs.clone();
     let wanted = shell
         .or(project.default_shell.as_deref())
@@ -963,20 +966,22 @@ pub fn begin_command(project_id: &str, command: &str, shell: Option<&str>, cx: &
     let shells = shells::detect();
     let Some(shell) = shells::pick(&shells, wanted) else {
         toast::invalid(cx, t("sessions.no_shell"));
-        return;
+        return None;
     };
     let cwd = project.path.clone();
     let result = stores.sessions.update(cx, |s, cx| {
         s.start_shell(&project, shell, cwd, prefs.terminal_font_size, cx)?;
-        if let Some(id) = s.active.clone() {
-            s.submit(&id, command, cx);
+        let id = s.active.clone();
+        if let Some(id) = &id {
+            s.submit(id, command, cx);
         }
-        Ok::<(), String>(())
+        Ok::<_, String>(id)
     });
-    if let Err(e) = result {
+    result.unwrap_or_else(|e| {
         tracing::error!("could not run a command: {e}");
         toast::error(cx, e);
-    }
+        None
+    })
 }
 
 /// Close a session from the UI. A terminal whose shell is running a command asks first.
@@ -1134,11 +1139,25 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
     .detach();
 }
 
-fn launch(stores: Stores, project: Project, worktree: bool, input: Option<String>, cx: &mut App) {
+/// Start an agent in an explicit mode and return its id. A worktree is created first, so the
+/// session may appear only some time later.
+pub fn start_agent(project: Project, worktree: bool, cx: &mut App) -> String {
+    let stores = cx.global::<Stores>().clone();
+    launch(stores, project, worktree, None, cx)
+}
+
+fn launch(
+    stores: Stores,
+    project: Project,
+    worktree: bool,
+    input: Option<String>,
+    cx: &mut App,
+) -> String {
     let id = new_id("s");
+    let launched = id.clone();
     if !worktree {
         spawn_session(&stores, &project, id, None, input, false, cx);
-        return;
+        return launched;
     }
     toast::success(cx, t("sessions.worktree.creating"));
     cx.spawn(async move |cx| {
@@ -1163,6 +1182,7 @@ fn launch(stores: Stores, project: Project, worktree: bool, input: Option<String
         });
     })
     .detach();
+    launched
 }
 
 fn spawn_session(
@@ -1230,7 +1250,7 @@ fn error_input(error: &str) -> String {
     format!("\x1b[200~{prompt}\x1b[201~\r")
 }
 
-fn path_with_shim_dir() -> Option<String> {
+pub fn path_with_shim_dir() -> Option<String> {
     let dir = crate::cli::shim_dir()?;
     let existing = std::env::var_os("PATH").unwrap_or_default();
     let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&existing)));

@@ -104,6 +104,8 @@ pub struct Prefs {
     pub vad_silence_ms: u32,
     pub speech_auto_enter: bool,
     pub speech_auto_enter_ms: u32,
+    pub voice_orchestrator: bool,
+    pub orchestrator_model: String,
     /// Most task-board workers running at once; further open tasks wait on the board.
     pub max_workers: u32,
     pub shortcut_toggle_fullscreen: String,
@@ -115,6 +117,7 @@ pub struct Prefs {
     pub shortcut_next_session: String,
     pub shortcut_prev_session: String,
     pub shortcut_capture_idea: String,
+    pub shortcut_orchestrator: String,
 }
 
 impl Prefs {
@@ -196,6 +199,8 @@ impl Default for Prefs {
             vad_silence_ms: 800,
             speech_auto_enter: false,
             speech_auto_enter_ms: 1000,
+            voice_orchestrator: false,
+            orchestrator_model: "sonnet".into(),
             max_workers: DEFAULT_WORKERS,
             shortcut_toggle_fullscreen: "f11".into(),
             shortcut_toggle_sidebar: "ctrl-alt-b".into(),
@@ -206,6 +211,7 @@ impl Default for Prefs {
             shortcut_next_session: "ctrl-tab".into(),
             shortcut_prev_session: "ctrl-shift-tab".into(),
             shortcut_capture_idea: "ctrl-alt-i".into(),
+            shortcut_orchestrator: "ctrl-alt-o".into(),
         }
     }
 }

@@ -100,6 +100,18 @@ pub const SETTINGS: &[Setting] = &[
         description: "Local issues folder (used without a GitHub remote), relative to the project root. Empty restores the default.",
     },
     Setting {
+        key: "voice-orchestrator",
+        field: "voiceOrchestrator",
+        kind: Kind::Bool,
+        description: "Docked panel with a Claude session that drives the app by voice. Needs voice dictation to listen.",
+    },
+    Setting {
+        key: "orchestrator-model",
+        field: "orchestratorModel",
+        kind: Kind::Text,
+        description: "Model of the voice orchestrator session (--model). Applies when it next starts.",
+    },
+    Setting {
         key: "notifications",
         field: "notifications",
         kind: Kind::Bool,
@@ -179,6 +191,12 @@ pub const SETTINGS: &[Setting] = &[
         field: "shortcutPrevSession",
         kind: Kind::Shortcut,
         description: "Switch to the previous session.",
+    },
+    Setting {
+        key: "shortcut-orchestrator",
+        field: "shortcutOrchestrator",
+        kind: Kind::Shortcut,
+        description: "Turn the voice orchestrator's microphone on or off.",
     },
 ];
 

@@ -10,6 +10,7 @@ use crate::state::projects;
 const EXIT_FAILURE: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
+pub mod app;
 mod commands;
 mod graphify;
 mod project;
@@ -48,13 +49,25 @@ pub fn run(args: &[String]) -> Option<i32> {
     if area == "clear-hook" {
         return Some(clear_hook());
     }
+    let orchestrator = crate::control::from_env();
+    if area == "app" {
+        attach_console();
+        return Some(app::run(&args[1..]));
+    }
     if !matches!(
         area,
         "settings" | "workflow" | "graphify" | "commands" | "project" | "tasks"
     ) {
-        return None;
+        // A second app started by the orchestrator would pass the control key to its agents.
+        return orchestrator.map(|_| EXIT_USAGE);
     }
     attach_console();
+    if let Some(endpoint) = orchestrator.filter(|_| app::needs_confirmation(args))
+        && let Err(message) = app::authorize(&endpoint, args)
+    {
+        eprintln!("error: {message}");
+        return Some(EXIT_FAILURE);
+    }
     let mut rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
     let json_flag = take_flag(&mut rest, "--json");
     let json = json_flag || !std::io::stdout().is_terminal();
@@ -132,7 +145,7 @@ fn clear_hook() -> i32 {
     }
 }
 
-fn take_flag(args: &mut Vec<&str>, flag: &str) -> bool {
+pub(crate) fn take_flag(args: &mut Vec<&str>, flag: &str) -> bool {
     let n = args.len();
     args.retain(|a| *a != flag);
     args.len() != n

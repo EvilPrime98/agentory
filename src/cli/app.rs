@@ -1,0 +1,283 @@
+use super::{take_flag, workflow::take_value};
+use crate::control::{self, Op};
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    State,
+    Projects,
+    Open {
+        page: String,
+        project: Option<String>,
+    },
+    SessionList {
+        project: Option<String>,
+    },
+    SessionShow(String),
+    SessionNew {
+        project: Option<String>,
+        prompt: Option<String>,
+        worktree: bool,
+    },
+    SessionPrompt {
+        id: String,
+        text: String,
+    },
+    SessionSelect(String),
+    SessionClose(String),
+    Approve(String),
+    Deny(String),
+    Answer {
+        id: String,
+        option: u8,
+    },
+    SkillList {
+        project: Option<String>,
+    },
+    SkillSearch(String),
+    SkillInstall {
+        name: String,
+        project: Option<String>,
+        global: bool,
+    },
+    SkillToggle {
+        name: String,
+        project: Option<String>,
+        enabled: bool,
+    },
+    SkillRemove {
+        name: String,
+        project: Option<String>,
+    },
+    Scripts {
+        project: Option<String>,
+    },
+    RunScript {
+        name: String,
+        project: Option<String>,
+    },
+    StopScript(String),
+}
+
+pub const PAGES: [&str; 11] = [
+    "sessions",
+    "settings",
+    "claude-settings",
+    "skills",
+    "docs",
+    "git",
+    "github",
+    "history",
+    "workflows",
+    "graphify",
+    "office",
+];
+
+pub fn parse(argv: &[String]) -> Result<Command, String> {
+    let mut args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let project = take_value(&mut args, "--project").map_err(|e| e.message)?;
+    let prompt = take_value(&mut args, "--prompt").map_err(|e| e.message)?;
+    let worktree = take_flag(&mut args, "--worktree");
+    let global = take_flag(&mut args, "--global");
+    let one = |s: &str| s.to_string();
+    let command = match args.as_slice() {
+        ["state"] => Command::State,
+        ["projects"] => Command::Projects,
+        ["open", page] if PAGES.contains(page) => Command::Open {
+            page: one(page),
+            project,
+        },
+        ["open", page] => {
+            return Err(format!(
+                "unknown page `{page}` (one of {})",
+                PAGES.join(", ")
+            ));
+        }
+        ["session", "list"] => Command::SessionList { project },
+        ["session", "show", id] => Command::SessionShow(one(id)),
+        ["session", "new"] => Command::SessionNew {
+            project,
+            prompt,
+            worktree,
+        },
+        ["session", "prompt", id, text] => Command::SessionPrompt {
+            id: one(id),
+            text: one(text),
+        },
+        ["session", "select", id] => Command::SessionSelect(one(id)),
+        ["session", "close", id] => Command::SessionClose(one(id)),
+        ["session", "approve", id] => Command::Approve(one(id)),
+        ["session", "deny", id] => Command::Deny(one(id)),
+        ["session", "answer", id, option] => Command::Answer {
+            id: one(id),
+            option: option
+                .parse()
+                .ok()
+                .filter(|n| (1..=9).contains(n))
+                .ok_or("the option must be a number from 1 to 9")?,
+        },
+        ["skill", "list"] => Command::SkillList { project },
+        ["skill", "search", term] => Command::SkillSearch(one(term)),
+        ["skill", "install", name] => Command::SkillInstall {
+            name: one(name),
+            project,
+            global,
+        },
+        ["skill", verb @ ("enable" | "disable"), name] => Command::SkillToggle {
+            name: one(name),
+            project,
+            enabled: *verb == "enable",
+        },
+        ["skill", "remove", name] => Command::SkillRemove {
+            name: one(name),
+            project,
+        },
+        ["command", "list"] => Command::Scripts { project },
+        ["command", "run", name] => Command::RunScript {
+            name: one(name),
+            project,
+        },
+        ["command", "stop", id] => Command::StopScript(one(id)),
+        _ => return Err("unknown command. See `agentory app --help`".into()),
+    };
+    Ok(command)
+}
+
+/// Whether a command of another CLI area needs the user's yes when the orchestrator runs it: it
+/// deletes something, or writes text the app later executes. Errs toward asking.
+pub fn needs_confirmation(argv: &[String]) -> bool {
+    let has = |words: &[&str]| argv.iter().skip(1).any(|a| words.contains(&a.as_str()));
+    match argv.first().map(String::as_str) {
+        Some("commands") => has(&["add", "set", "rm"]),
+        Some("workflow") => has(&["delete", "rm", "apply"]),
+        Some("settings") => has(&["set", "reset"]) && has(&["claude-command"]),
+        _ => false,
+    }
+}
+
+pub fn run(args: &[String]) -> i32 {
+    if args
+        .iter()
+        .take(2)
+        .any(|a| matches!(a.as_str(), "--help" | "-h"))
+        || args.is_empty()
+    {
+        println!("{}", help_text());
+        return if args.is_empty() {
+            super::EXIT_USAGE
+        } else {
+            0
+        };
+    }
+    let Some(endpoint) = control::from_env() else {
+        eprintln!("error: `agentory app` is only available to the orchestrator session");
+        return super::EXIT_USAGE;
+    };
+    if let Err(message) = parse(args) {
+        eprintln!("error: {message}");
+        return super::EXIT_USAGE;
+    }
+    match control::call(&endpoint, Op::Run, args) {
+        Ok(Ok(out)) => {
+            println!("{out}");
+            0
+        }
+        Ok(Err(message)) => {
+            eprintln!("error: {message}");
+            super::EXIT_FAILURE
+        }
+        Err(e) => {
+            eprintln!("error: could not reach the app: {e}");
+            super::EXIT_FAILURE
+        }
+    }
+}
+
+pub fn authorize(endpoint: &control::Endpoint, args: &[String]) -> Result<(), String> {
+    control::call(endpoint, Op::Authorize, args)
+        .map_err(|e| format!("could not reach the app: {e}"))?
+        .map(drop)
+}
+
+pub fn help_text() -> String {
+    format!(
+        "Drive the running Agentory app. Only the orchestrator session can use it.\n\n\
+         USAGE:\n  \
+         agentory app state                               page, selected project, active session\n  \
+         agentory app projects\n  \
+         agentory app open PAGE [--project P]             {pages}\n  \
+         agentory app session list [--project P]\n  \
+         agentory app session show ID                     status, last result, question, screen\n  \
+         agentory app session new [--project P] [--prompt TEXT] [--worktree]\n  \
+         agentory app session prompt ID TEXT\n  \
+         agentory app session select ID\n  \
+         agentory app session close ID\n  \
+         agentory app session approve ID | deny ID        a permission dialog\n  \
+         agentory app session answer ID N                 option N of a question dialog\n  \
+         agentory app skill list [--project P]\n  \
+         agentory app skill search TERM\n  \
+         agentory app skill install NAME [--project P] [--global]\n  \
+         agentory app skill enable|disable|remove NAME [--project P]\n  \
+         agentory app command list [--project P]\n  \
+         agentory app command run ID|LABEL [--project P]\n  \
+         agentory app command stop SESSION_ID             sends Ctrl+C\n\n\
+         P is a project id, name or folder; the selected project when omitted. Risky actions wait \
+         for the user to confirm in the app.",
+        pages = PAGES.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn commands_parse() {
+        assert_eq!(
+            parse(&argv("session new --project api --prompt fix --worktree")).unwrap(),
+            Command::SessionNew {
+                project: Some("api".into()),
+                prompt: Some("fix".into()),
+                worktree: true
+            }
+        );
+        assert_eq!(
+            parse(&argv("session answer s1 2")).unwrap(),
+            Command::Answer {
+                id: "s1".into(),
+                option: 2
+            }
+        );
+        assert!(parse(&argv("session answer s1 0")).is_err());
+        assert!(parse(&argv("open nowhere")).is_err());
+        assert!(parse(&argv("confirm")).is_err());
+    }
+
+    #[test]
+    fn destructive_and_executable_writes_need_a_yes() {
+        for risky in [
+            "commands add x --command y",
+            "commands --project p set id --command y",
+            "commands rm id --yes",
+            "workflow delete w",
+            "workflow step rm w 1",
+            "workflow apply w",
+            "settings set claude-command evil",
+            "settings --project p reset claude-command",
+        ] {
+            assert!(needs_confirmation(&argv(risky)), "{risky}");
+        }
+        for fine in [
+            "commands list",
+            "workflow list",
+            "settings set theme dark",
+            "settings get claude-command",
+            "tasks post title",
+        ] {
+            assert!(!needs_confirmation(&argv(fine)), "{fine}");
+        }
+    }
+}
