@@ -41,26 +41,82 @@ pub fn shim_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
-pub fn run(args: &[String]) -> Option<i32> {
-    let area = args.first().map(String::as_str)?;
-    if area == "bare-hook" {
-        return Some(bare_hook());
-    }
-    if area == "clear-hook" {
-        return Some(clear_hook());
-    }
-    let orchestrator = crate::control::from_env();
-    if area == "app" {
-        attach_console();
-        return Some(app::run(&args[1..]));
-    }
-    if !matches!(
-        area,
-        "settings" | "workflow" | "graphify" | "commands" | "project" | "tasks"
-    ) {
+#[derive(Debug, PartialEq)]
+enum Invocation {
+    Gui,
+    SecondApp,
+    BareHook,
+    ClearHook,
+    Help,
+    Version,
+    App,
+    Area,
+    Unknown,
+}
+
+/// Only a known GUI invocation starts the GUI, so typos and probes never open a window.
+fn classify(args: &[String], orchestrated: bool) -> Invocation {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let gui = match args.as_slice() {
+        [] | ["--smoke"] => true,
+        ["--smoke", secs] => secs.parse::<u64>().is_ok(),
+        _ => false,
+    };
+    if gui {
         // A second app started by the orchestrator would pass the control key to its agents.
-        return orchestrator.map(|_| EXIT_USAGE);
+        return if orchestrated {
+            Invocation::SecondApp
+        } else {
+            Invocation::Gui
+        };
     }
+    match args.first().copied().unwrap_or_default() {
+        "bare-hook" => Invocation::BareHook,
+        "clear-hook" => Invocation::ClearHook,
+        "--help" | "-h" | "help" => Invocation::Help,
+        "--version" => Invocation::Version,
+        "app" => Invocation::App,
+        "settings" | "workflow" | "graphify" | "commands" | "project" | "tasks" => Invocation::Area,
+        _ => Invocation::Unknown,
+    }
+}
+
+pub fn run(args: &[String]) -> Option<i32> {
+    let orchestrator = crate::control::from_env();
+    match classify(args, orchestrator.is_some()) {
+        Invocation::Gui => return None,
+        Invocation::BareHook => return Some(bare_hook()),
+        Invocation::ClearHook => return Some(clear_hook()),
+        Invocation::SecondApp => {
+            attach_console();
+            eprintln!("error: the orchestrator session cannot start another app");
+            return Some(EXIT_USAGE);
+        }
+        Invocation::Help => {
+            attach_console();
+            println!("{}", top_help_text());
+            return Some(0);
+        }
+        Invocation::Version => {
+            attach_console();
+            println!("agentory {}", env!("CARGO_PKG_VERSION"));
+            return Some(0);
+        }
+        Invocation::Unknown => {
+            attach_console();
+            eprintln!(
+                "error: unknown arguments `{}`. See `agentory --help`",
+                args.join(" ")
+            );
+            return Some(EXIT_USAGE);
+        }
+        Invocation::App => {
+            attach_console();
+            return Some(app::run(&args[1..]));
+        }
+        Invocation::Area => {}
+    }
+    let area = args[0].as_str();
     attach_console();
     if let Some(endpoint) = orchestrator.filter(|_| app::needs_confirmation(args))
         && let Err(message) = app::authorize(&endpoint, args)
@@ -348,6 +404,21 @@ fn report(e: &SettingError, json: bool) {
     }
 }
 
+fn top_help_text() -> &'static str {
+    "Agentory. With no arguments, opens the desktop app.\n\n\
+     USAGE:\n  agentory [AREA COMMAND]\n  agentory --help | -h | help\n  agentory --version\n  \
+     agentory --smoke [SECS]   open the app and quit after SECS\n\n\
+     AREAS:\n  \
+     settings   app settings\n  \
+     workflow   project workflows\n  \
+     graphify   project knowledge graph\n  \
+     commands   custom commands and default shell\n  \
+     project    the name shown for a project\n  \
+     tasks      the shared task board\n  \
+     app        drive the running app (orchestrator session only)\n\n\
+     Run `agentory AREA --help` for the commands of an area."
+}
+
 fn help_text() -> String {
     let mut out = String::from(
         "Read and change Agentory settings. Changes apply live in the running app.\n\n\
@@ -405,3 +476,39 @@ fn attach_console() {
 
 #[cfg(not(all(windows, not(debug_assertions))))]
 fn attach_console() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invocation(args: &str, orchestrated: bool) -> Invocation {
+        let args: Vec<String> = args.split_whitespace().map(str::to_string).collect();
+        classify(&args, orchestrated)
+    }
+
+    #[test]
+    fn only_known_gui_invocations_start_the_app() {
+        for gui in ["", "--smoke", "--smoke 5"] {
+            assert_eq!(invocation(gui, false), Invocation::Gui, "{gui}");
+            assert_eq!(invocation(gui, true), Invocation::SecondApp, "{gui}");
+        }
+        for unknown in [
+            "setting list",
+            "--json settings list",
+            "--smoke soon",
+            "--smoke 5 extra",
+        ] {
+            assert_eq!(invocation(unknown, false), Invocation::Unknown, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn help_and_version_are_recognized() {
+        for help in ["--help", "-h", "help"] {
+            assert_eq!(invocation(help, false), Invocation::Help, "{help}");
+        }
+        assert_eq!(invocation("--version", true), Invocation::Version);
+        assert_eq!(invocation("settings --help", false), Invocation::Area);
+        assert_eq!(invocation("app --help", false), Invocation::App);
+    }
+}
