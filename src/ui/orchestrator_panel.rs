@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, Context, Div, FontWeight,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Context, Div, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, point, px,
     relative,
@@ -27,9 +27,14 @@ const COMPACT_H: f32 = 520.0;
 const HISTORY_H: f32 = 640.0;
 const TERMINAL_H: f32 = 720.0;
 const INSET: f32 = 12.0;
-const MIC: (f32, f32) = (60.0, 88.0);
-const CLOSED_MIC: (f32, f32) = (52.0, 66.0);
+/// Mic size, the area its rings fill, and whether it draws its own border (the closed button's
+/// circular card already does).
+const MIC: (f32, f32, bool) = (60.0, 88.0, true);
+const CLOSED_MIC: (f32, f32, bool) = (52.0, 66.0, false);
 const MAX_NOTICES: usize = 3;
+const TEXT_SM: f32 = 12.0;
+const TEXT_MD: f32 = 13.0;
+const TEXT_LG: f32 = 15.0;
 const ENTER: Duration = Duration::from_millis(180);
 const RIPPLE: Duration = Duration::from_millis(1600);
 const TURN: Duration = Duration::from_millis(900);
@@ -39,50 +44,109 @@ pub struct OrchestratorPanel {
     scrollbar: Scrollbar,
     exchange: ScrollHandle,
     seen: (u64, View),
+    /// "Start fresh" clears the conversation, so its first click only arms it.
+    fresh_armed: bool,
 }
 
-fn surface(base: Div) -> Div {
+fn tint(color: gpui::Rgba, alpha: f32) -> gpui::Rgba {
+    gpui::Rgba {
+        alpha: color.alpha * alpha,
+        ..color
+    }
+}
+
+fn shadow(color: gpui::Rgba, y: f32, blur: f32) -> BoxShadow {
+    BoxShadow {
+        color: gpui::rgb_to_hsla(color),
+        offset: point(px(0.0), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
+
+/// Shared card chrome: a hairline border and two layered shadows, a tight contact one under a
+/// soft ambient one. While the mic is live the border takes the accent; the mic itself carries
+/// the rest of the signal, so the card adds no glow.
+fn surface(base: Div, live: bool) -> Div {
+    let shadows = vec![
+        shadow(tint(theme::float_shadow(), 0.7), 12.0, 36.0),
+        shadow(tint(theme::float_shadow(), 0.5), 1.0, 3.0),
+    ];
     base.occlude()
         .bg(theme::bg_chrome())
         .border_1()
-        .border_color(theme::border_subtle())
-        .shadow(vec![BoxShadow {
-            color: gpui::rgb_to_hsla(theme::float_shadow()),
-            offset: point(px(0.0), px(10.0)),
-            blur_radius: px(32.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .border_color(if live {
+            tint(theme::accent(), 0.45)
+        } else {
+            theme::border_subtle()
+        })
+        .shadow(shadows)
+}
+
+fn hairline() -> Div {
+    div()
+        .flex_none()
+        .mx(px(16.0))
+        .h(px(1.0))
+        .bg(theme::border_subtle())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Idle,
+    Active,
+    Warn,
 }
 
 fn icon_button(
     id: &'static str,
     glyph: Icon,
     label: String,
-    active: bool,
-    on_click: impl Fn(&mut OrchestratorStore, &mut Context<OrchestratorStore>) + 'static,
-    stores: &Stores,
+    tone: Tone,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let store = stores.orchestrator.clone();
+    let color = match tone {
+        Tone::Idle => theme::text_muted(),
+        Tone::Active => theme::accent(),
+        Tone::Warn => theme::warning(),
+    };
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(28.0))
+        .size(px(32.0))
         .rounded(px(8.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
+        .focusable()
+        .tab_stop(true)
+        .when(tone == Tone::Active, |s| s.bg(tint(theme::accent(), 0.14)))
+        .when(tone == Tone::Warn, |s| s.bg(tint(theme::warning(), 0.14)))
         .hover(|s| s.bg(theme::hover()))
         .active(|s| s.bg(theme::pressed()))
-        .on_click(move |_, _, cx| store.update(cx, |s, cx| on_click(s, cx)))
+        .focus_visible(|s| s.border_color(theme::text()))
+        .on_click(on_click)
         .tooltip(tooltip(label))
-        .child(icon(glyph, px(15.0)).text_color(if active {
-            theme::accent()
-        } else {
-            theme::text_muted()
-        }))
+        .child(icon(glyph, px(15.0)).text_color(color))
         .into_any_element()
+}
+
+fn store_button(
+    id: &'static str,
+    glyph: Icon,
+    label: String,
+    tone: Tone,
+    on_click: impl Fn(&mut OrchestratorStore, &mut Context<OrchestratorStore>) + 'static,
+    stores: &Stores,
+) -> AnyElement {
+    let store = stores.orchestrator.clone();
+    icon_button(id, glyph, label, tone, move |_, _, cx| {
+        store.update(cx, |s, cx| on_click(s, cx));
+    })
 }
 
 fn circle(area: f32, size: f32) -> Div {
@@ -99,24 +163,27 @@ fn ring(area: f32, size: f32) -> Div {
     circle(area, size).border_1().border_color(theme::accent())
 }
 
+/// Idle: one still ring. Speaking: three fixed rings whose opacity pulses outward in turn, so
+/// the ripple never changes a size or a position and costs no layout.
 fn rings(mic: f32, area: f32, speaking: bool) -> Vec<AnyElement> {
     let inner = mic + 8.0;
     if !speaking {
         return vec![ring(area, inner).opacity(0.5).into_any_element()];
     }
-    ["orch-ring-a", "orch-ring-b"]
+    let steps = [
+        ("orch-ring-a", 0.0),
+        ("orch-ring-b", 1.0),
+        ("orch-ring-c", 2.0),
+    ];
+    steps
         .into_iter()
-        .zip([0.0, 0.5])
-        .map(|(id, lag)| {
-            ring(area, inner)
+        .map(|(id, step)| {
+            let size = inner + (area - inner) * step / 2.0;
+            ring(area, size)
+                .opacity(0.0)
                 .with_animation(id, Animation::new(RIPPLE).repeat(), move |ring, t| {
-                    let t = (t + lag) % 1.0;
-                    let size = inner + (area - inner) * t;
-                    let offset = px((area - size) / 2.0);
-                    ring.size(px(size))
-                        .top(offset)
-                        .left(offset)
-                        .opacity(0.8 * (1.0 - t))
+                    let phase = (t - step / 3.0).rem_euclid(1.0);
+                    ring.opacity(0.8 * (1.0 - phase).powi(2))
                 })
                 .into_any_element()
         })
@@ -133,17 +200,34 @@ fn warning_icon() -> Div {
         .child(icon(Icon::Warning, px(13.0)).text_color(theme::warning()))
 }
 
+fn empty_state() -> AnyElement {
+    div()
+        .flex_none()
+        .px(px(32.0))
+        .py(px(12.0))
+        .text_center()
+        .text_size(px(TEXT_MD))
+        .line_height(relative(1.6))
+        .text_color(theme::text_muted())
+        .child(t("orchestrator.empty"))
+        .into_any_element()
+}
+
 fn entry_row(entry: &Entry) -> Div {
     let row = div()
         .flex()
         .flex_none()
         .gap(px(8.0))
         .min_w_0()
-        .text_size(px(12.0))
+        .text_size(px(TEXT_SM))
         .line_height(relative(1.5));
     let text = div().flex_1().min_w_0().child(entry.text.clone());
     match entry.kind {
-        EntryKind::Heard => row.text_color(theme::text_muted()).child(text),
+        // What the user said is what they must check against what was heard.
+        EntryKind::Heard => row
+            .text_size(px(TEXT_MD))
+            .text_color(theme::text_secondary())
+            .child(text),
         EntryKind::Action => row
             .text_color(theme::text_muted())
             .child(
@@ -152,15 +236,20 @@ fn entry_row(entry: &Entry) -> Div {
                     .flex_none()
                     .items_center()
                     .h(px(18.0))
-                    .child(icon(Icon::ChevronRight, px(11.0)).text_color(theme::text_muted())),
+                    .child(icon(Icon::ChevronRight, px(12.0)).text_color(theme::text_muted())),
             )
             .child(text),
         EntryKind::Reply => row
             .py(px(4.0))
-            .text_size(px(15.0))
+            .text_size(px(TEXT_LG))
+            .line_height(relative(1.45))
             .text_color(theme::text())
             .child(text),
         EntryKind::Problem => row
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(8.0))
+            .bg(tint(theme::warning(), 0.12))
             .text_color(theme::warning())
             .child(warning_icon())
             .child(text),
@@ -177,6 +266,7 @@ impl OrchestratorPanel {
             scrollbar: Scrollbar::new(),
             exchange: ScrollHandle::new(),
             seen: (0, View::Latest),
+            fresh_armed: false,
         }
     }
 
@@ -195,60 +285,82 @@ impl OrchestratorPanel {
             .map_or_else(String::new, |a| pretty_combo(&prefs.effective_shortcut(a)))
     }
 
-    fn header(&self, cx: &gpui::App) -> impl IntoElement {
+    fn header(&self, cx: &mut Context<Self>) -> Div {
         let store = self.stores.orchestrator.read(cx);
         let view = store.view;
+        let confirming = store.pending.is_some();
+        let tone = |on| if on { Tone::Active } else { Tone::Idle };
         // A confirmation takes the body over, so there is no other view to switch to.
-        let views = store.pending.is_none().then(|| {
+        let views = (!confirming).then(|| {
             [
-                icon_button(
+                store_button(
                     "orch-history",
                     Icon::History,
                     t("orchestrator.history"),
-                    view == View::History,
+                    tone(view == View::History),
                     |s, cx| s.toggle_view(View::History, cx),
                     &self.stores,
                 ),
-                icon_button(
+                store_button(
                     "orch-terminal",
                     Icon::Terminal,
                     t("orchestrator.terminal"),
-                    view == View::Terminal,
+                    tone(view == View::Terminal),
                     |s, cx| s.toggle_view(View::Terminal, cx),
                     &self.stores,
                 ),
             ]
         });
+        let armed = self.fresh_armed;
+        // A new id when armed, so a tooltip already on screen is rebuilt with the new text.
+        let fresh = icon_button(
+            if armed {
+                "orch-fresh-armed"
+            } else {
+                "orch-fresh"
+            },
+            Icon::Refresh,
+            t(if armed {
+                "orchestrator.fresh_confirm"
+            } else {
+                "orchestrator.fresh"
+            }),
+            if armed { Tone::Warn } else { Tone::Idle },
+            cx.listener(|this, _, _, cx| {
+                if std::mem::take(&mut this.fresh_armed) {
+                    this.stores
+                        .orchestrator
+                        .update(cx, |s, cx| s.start_fresh(cx));
+                } else {
+                    this.fresh_armed = true;
+                }
+                cx.notify();
+            }),
+        );
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .pl(px(16.0))
             .pr(px(8.0))
-            .py(px(8.0))
+            .py(px(4.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.0))
+                    .text_size(px(TEXT_SM))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_muted())
                     .child(t("orchestrator.title")),
             )
             .children(views.into_iter().flatten())
-            .child(icon_button(
-                "orch-fresh",
-                Icon::Refresh,
-                t("orchestrator.fresh"),
-                false,
-                |s, cx| s.start_fresh(cx),
-                &self.stores,
-            ))
-            .child(icon_button(
+            .child(fresh)
+            .child(store_button(
                 "orch-collapse",
                 Icon::Minus,
                 t("orchestrator.collapse"),
-                false,
+                Tone::Idle,
                 |s, cx| s.collapse(cx),
                 &self.stores,
             ))
@@ -258,7 +370,7 @@ impl OrchestratorPanel {
         &self,
         id: &'static str,
         label: String,
-        (mic, area): (f32, f32),
+        (mic, area, framed): (f32, f32, bool),
         live: bool,
         on_click: impl Fn(&mut OrchestratorStore, &mut Context<OrchestratorStore>) + 'static,
         cx: &gpui::App,
@@ -299,16 +411,26 @@ impl OrchestratorPanel {
                     .border_1()
                     .border_color(if live {
                         theme::accent()
-                    } else {
+                    } else if framed {
                         theme::border_subtle()
+                    } else {
+                        tint(theme::border_subtle(), 0.0)
                     })
                     .bg(if live {
                         theme::accent()
                     } else {
-                        theme::bg_chrome()
+                        theme::bg_app()
+                    })
+                    .shadow(if framed && !live {
+                        vec![shadow(tint(theme::float_shadow(), 0.5), 2.0, 6.0)]
+                    } else {
+                        Vec::new()
                     })
                     .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
                     .hover(|s| s.border_color(theme::accent()))
+                    .focus_visible(|s| s.border_color(theme::text()))
                     .active(|s| s.opacity(0.8))
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| on_click(s, cx)))
                     .tooltip(tooltip(label))
@@ -323,6 +445,7 @@ impl OrchestratorPanel {
     fn dock(&self, listening: bool, cx: &gpui::App) -> impl IntoElement {
         let phase = self.phase(cx);
         let working = self.stores.orchestrator.read(cx).working();
+        let hotkey = self.hotkey(cx);
         let status = t(match phase {
             Phase::Loading => "speech.loading",
             Phase::Listening => "speech.listening",
@@ -337,7 +460,8 @@ impl OrchestratorPanel {
             .flex_col()
             .flex_none()
             .items_center()
-            .pt(px(4.0))
+            .child(hairline())
+            .pt(px(8.0))
             .pb(px(12.0))
             .child(self.mic_button(
                 "orch-mic",
@@ -347,72 +471,105 @@ impl OrchestratorPanel {
                 |s, cx| s.toggle_mic(cx),
                 cx,
             ))
-            .child(div().text_size(px(12.5)).child(status))
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(theme::text_muted())
-                    .child(self.hotkey(cx)),
+                    .text_size(px(TEXT_MD))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if matches!(phase, Phase::Listening | Phase::Speaking) {
+                        theme::accent()
+                    } else {
+                        theme::text_secondary()
+                    })
+                    .child(status),
             )
+            .children((!hotkey.is_empty()).then(|| {
+                div()
+                    .text_size(px(TEXT_SM))
+                    .text_color(theme::text_faint())
+                    .child(hotkey)
+            }))
     }
 
     fn notices(&self, cx: &gpui::App) -> Vec<AnyElement> {
         let store = self.stores.orchestrator.read(cx);
         let projects = self.stores.projects.read(cx);
-        store
-            .notices
-            .iter()
-            .take(MAX_NOTICES)
-            .enumerate()
-            .map(|(ix, n)| {
-                let project = projects.get(&n.project_id).map_or("", |p| p.display_name());
-                let text = t_args(
-                    "orchestrator.notice",
-                    &[
-                        ("session", &n.session_name),
-                        ("state", &t(n.kind.label_key())),
-                        ("project", project),
-                    ],
-                );
-                let (claude_id, cwd, project_id) =
-                    (n.claude_id.clone(), n.cwd.clone(), n.project_id.clone());
-                let store = self.stores.orchestrator.clone();
+        let hidden = store.notices.len().saturating_sub(MAX_NOTICES);
+        let mut rows: Vec<AnyElement> =
+            store
+                .notices
+                .iter()
+                .take(MAX_NOTICES)
+                .enumerate()
+                .map(|(ix, n)| {
+                    let project = projects.get(&n.project_id).map_or("", |p| p.display_name());
+                    let text = t_args(
+                        "orchestrator.notice",
+                        &[
+                            ("session", &n.session_name),
+                            ("state", &t(n.kind.label_key())),
+                            ("project", project),
+                        ],
+                    );
+                    let (claude_id, cwd, project_id) =
+                        (n.claude_id.clone(), n.cwd.clone(), n.project_id.clone());
+                    let store = self.stores.orchestrator.clone();
+                    div()
+                        .id(("orch-notice", ix))
+                        .flex()
+                        .flex_none()
+                        .gap(px(8.0))
+                        .mx(px(8.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(theme::border_subtle())
+                        .text_size(px(TEXT_SM))
+                        .line_height(relative(1.5))
+                        .text_color(theme::text_secondary())
+                        .cursor_pointer()
+                        .focusable()
+                        .tab_stop(true)
+                        .hover(|s| s.bg(theme::hover()))
+                        .focus_visible(|s| s.border_color(theme::text()))
+                        .on_click(move |_, window, cx| {
+                            let cwd = cwd.clone();
+                            if sessions::open_conversation(&claude_id, cwd, &project_id, cx) {
+                                store.update(cx, |s, cx| {
+                                    s.dismiss(&claude_id);
+                                    cx.emit(crate::state::orchestrator::Show(
+                                        crate::route::Route::Sessions,
+                                    ));
+                                    cx.notify();
+                                });
+                            }
+                            window.refresh();
+                        })
+                        .child(warning_icon())
+                        .child(div().flex_1().min_w_0().child(text))
+                        .child(div().flex().flex_none().items_center().h(px(18.0)).child(
+                            icon(Icon::ChevronRight, px(12.0)).text_color(theme::text_muted()),
+                        ))
+                        .into_any_element()
+                })
+                .collect();
+        // The badge counts every notice, so the card says how many it is not showing.
+        if hidden > 0 {
+            rows.push(
                 div()
-                    .id(("orch-notice", ix))
-                    .flex()
                     .flex_none()
-                    .gap(px(8.0))
                     .mx(px(8.0))
                     .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(8.0))
-                    .text_size(px(12.0))
-                    .line_height(relative(1.5))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::hover()))
-                    .on_click(move |_, window, cx| {
-                        let cwd = cwd.clone();
-                        if sessions::open_conversation(&claude_id, cwd, &project_id, cx) {
-                            store.update(cx, |s, cx| {
-                                s.dismiss(&claude_id);
-                                cx.emit(crate::state::orchestrator::Show(
-                                    crate::route::Route::Sessions,
-                                ));
-                                cx.notify();
-                            });
-                        }
-                        window.refresh();
-                    })
-                    .child(warning_icon())
-                    .child(div().flex_1().min_w_0().child(text))
-                    .child(
-                        div().flex().flex_none().items_center().h(px(18.0)).child(
-                            icon(Icon::ChevronRight, px(12.0)).text_color(theme::text_muted()),
-                        ),
-                    )
-                    .into_any_element()
-            })
-            .collect()
+                    .text_size(px(TEXT_SM))
+                    .text_color(theme::text_muted())
+                    .child(t_args(
+                        "orchestrator.more_notices",
+                        &[("count", &hidden.to_string())],
+                    ))
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     fn pending(&self, cx: &gpui::App) -> Option<AnyElement> {
@@ -426,13 +583,13 @@ impl OrchestratorPanel {
                 .flex()
                 .flex_col()
                 .min_h_0()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .px(px(16.0))
                 .py(px(8.0))
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(15.0))
+                        .text_size(px(TEXT_LG))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(pending.title.clone()),
                 )
@@ -442,7 +599,7 @@ impl OrchestratorPanel {
                         .min_h_0()
                         .max_h(px(180.0))
                         .overflow_y_scroll()
-                        .text_size(px(12.0))
+                        .text_size(px(TEXT_SM))
                         .line_height(relative(1.5))
                         .text_color(theme::text_secondary())
                         .child(pending.detail.clone()),
@@ -468,7 +625,7 @@ impl OrchestratorPanel {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.0))
+                        .text_size(px(TEXT_SM))
                         .text_color(theme::text_muted())
                         .child(t("orchestrator.say")),
                 )
@@ -479,16 +636,7 @@ impl OrchestratorPanel {
     fn latest(&self, cx: &gpui::App) -> AnyElement {
         let log = &self.stores.orchestrator.read(cx).log;
         if log.is_empty() {
-            return div()
-                .flex_none()
-                .px(px(32.0))
-                .py(px(12.0))
-                .text_center()
-                .text_size(px(12.5))
-                .line_height(relative(1.6))
-                .text_color(theme::text_muted())
-                .child(t("orchestrator.empty"))
-                .into_any_element();
+            return empty_state();
         }
         // The card takes its height from this, so it cannot be pinned under a scrollbar.
         div()
@@ -507,6 +655,9 @@ impl OrchestratorPanel {
 
     fn history(&self, cx: &gpui::App) -> AnyElement {
         let log = &self.stores.orchestrator.read(cx).log;
+        if log.is_empty() {
+            return empty_state();
+        }
         self.scrollbar
             .overlay(
                 div()
@@ -520,7 +671,7 @@ impl OrchestratorPanel {
                     .children(log.iter().enumerate().map(|(ix, e)| {
                         let row = entry_row(e);
                         if e.opens_exchange && ix > 0 {
-                            row.mt(px(14.0))
+                            row.mt(px(16.0))
                         } else {
                             row
                         }
@@ -544,19 +695,25 @@ impl OrchestratorPanel {
                 .px(px(4.0))
                 .rounded_full()
                 .bg(theme::warning())
-                .text_size(px(11.0))
+                .text_size(px(TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::bg_app())
                 .child(waiting.to_string())
         });
-        surface(div())
+        let hotkey = self.hotkey(cx);
+        let label = if hotkey.is_empty() {
+            t("orchestrator.title")
+        } else {
+            format!("{} ({hotkey})", t("orchestrator.title"))
+        };
+        surface(div(), listening)
             .absolute()
             .right(px(INSET + 4.0))
             .bottom(px(INSET + 4.0))
             .rounded_full()
             .child(self.mic_button(
                 "orch-open",
-                format!("{} ({})", t("orchestrator.title"), self.hotkey(cx)),
+                label,
                 CLOSED_MIC,
                 listening,
                 |s, cx| s.open_panel(cx),
@@ -580,6 +737,9 @@ impl Render for OrchestratorPanel {
         let terminal = store.terminal();
         let listening = self.stores.speech.read(cx).is_listening_on(ORCHESTRATOR);
 
+        if !open || self.seen != (revision, view) {
+            self.fresh_armed = false;
+        }
         // Both states float over the page, so opening the card never reflows it.
         if !open {
             return self.closed(listening, cx);
@@ -604,20 +764,31 @@ impl Render for OrchestratorPanel {
                 .flex()
                 .flex_col()
                 .mx(px(8.0))
-                .p(px(6.0))
-                .rounded(px(10.0))
+                .p(px(8.0))
+                .rounded(px(12.0))
                 .bg(theme::bg_terminal())
                 .child(div().flex_1().min_h_0().child(terminal))
                 .into_any_element(),
             (None, View::History) => self.history(cx),
             (None, _) => self.pending(cx).unwrap_or_else(|| self.latest(cx)),
         };
-        let card = surface(div())
+        let card = surface(div(), listening)
             .w_full()
             .min_h_0()
             .flex()
             .flex_col()
-            .rounded(px(16.0))
+            .rounded(px(18.0))
+            // gpui does not move focus on Tab by itself.
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            })
             .child(self.header(cx))
             .children(self.notices(cx))
             .child(
@@ -648,7 +819,7 @@ impl Render for OrchestratorPanel {
             .with_animation(
                 "orch-enter",
                 Animation::new(ENTER).with_easing(gpui::ease_out_quint()),
-                |panel, t| panel.right(px(INSET - 16.0 * (1.0 - t))).opacity(t),
+                |panel, t| panel.opacity(t),
             )
             .into_any_element()
     }
