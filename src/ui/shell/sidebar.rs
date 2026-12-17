@@ -157,7 +157,6 @@ pub struct Sidebar {
     shell_menu: Option<ShellMenu>,
     project_menu: Option<ProjectMenu>,
     isolated: std::cell::RefCell<HashMap<String, bool>>,
-    focused: Option<String>,
     menu_focus: gpui::FocusHandle,
     commands_folds: HashMap<String, Fold>,
     shell_menu_closed_at: Option<Instant>,
@@ -246,7 +245,6 @@ impl Sidebar {
             shell_menu: None,
             project_menu: None,
             isolated: Default::default(),
-            focused: None,
             menu_focus: cx.focus_handle(),
             commands_folds: HashMap::new(),
             shell_menu_closed_at: None,
@@ -436,12 +434,10 @@ impl Sidebar {
     }
 
     fn toggle_focus(&mut self, project_id: &str, cx: &mut Context<Self>) {
-        self.focused = if self.focused.as_deref() == Some(project_id) {
-            None
-        } else {
-            Some(project_id.to_string())
-        };
-        cx.notify();
+        self.stores.projects.update(cx, |p, cx| {
+            let next = (p.focused() != Some(project_id)).then_some(project_id);
+            p.set_focus(next, cx);
+        });
     }
 
     fn close_project_menu(&mut self, cx: &mut Context<Self>) {
@@ -515,11 +511,13 @@ impl Sidebar {
                     id: "project-menu-focus".into(),
                     disabled: false,
                     icon: Icon::Eye,
-                    label: t(if self.focused.as_deref() == Some(id.as_str()) {
-                        "sidebar.unfocus"
-                    } else {
-                        "sidebar.focus"
-                    })
+                    label: t(
+                        if self.stores.projects.read(cx).focused() == Some(id.as_str()) {
+                            "sidebar.unfocus"
+                        } else {
+                            "sidebar.focus"
+                        },
+                    )
                     .into(),
                     on_click: std::rc::Rc::new(move |_, cx| {
                         focus_this.update(cx, |this, cx| this.toggle_focus(&focus_id, cx));
@@ -762,8 +760,8 @@ impl Sidebar {
             this.update(cx, |this, cx| {
                 this.picker_open = false;
                 if let Some(path) = picked {
-                    this.focused = None;
                     this.stores.projects.update(cx, |p, cx| {
+                        p.set_focus(None, cx);
                         p.add(path, cx);
                     });
                 }
@@ -1207,13 +1205,16 @@ impl Sidebar {
                     }))
                     .child(chevron),
             )
-            .when(self.focused.as_deref() == Some(project.id.as_str()), |s| {
-                s.child(
-                    icon(Icon::Eye, px(12.0))
-                        .mr(px(4.0))
-                        .text_color(theme::accent()),
-                )
-            })
+            .when(
+                self.stores.projects.read(cx).focused() == Some(project.id.as_str()),
+                |s| {
+                    s.child(
+                        icon(Icon::Eye, px(12.0))
+                            .mr(px(4.0))
+                            .text_color(theme::accent()),
+                    )
+                },
+            )
             .when(!is_global && self.is_isolated(project), |s| {
                 s.child(
                     icon(Icon::Lock, px(12.0))
@@ -1968,16 +1969,10 @@ impl Render for Sidebar {
         } else {
             self.modify_block(cx)
         };
-        if self
-            .focused
-            .as_ref()
-            .is_some_and(|f| !projects.iter().any(|p| &p.id == f))
-        {
-            self.focused = None;
-        }
+        let focused = self.stores.projects.read(cx).focused().map(str::to_string);
         let blocks: Vec<_> = projects
             .iter()
-            .filter(|p| p.is_global() || self.focused.as_deref().is_none_or(|f| f == p.id.as_str()))
+            .filter(|p| p.is_global() || focused.as_ref().is_none_or(|f| f == &p.id))
             .filter_map(|p| self.project_block(p, &query, cx))
             .collect();
         let empty = projects.iter().all(Project::is_global) && !searching;
