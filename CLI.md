@@ -12,7 +12,14 @@ agentory tasks <command>
 agentory app <command>
 ```
 
-Any other invocation of `agentory` launches the desktop app.
+Only `agentory` with no arguments, or `agentory --smoke [SECS]`, launches the desktop app. Inside the voice orchestrator session both are refused with exit code `2`.
+
+| Invocation | Behavior |
+| --- | --- |
+| `agentory --help`, `-h`, `help` | List the areas and exit `0`. |
+| `agentory --version` | Print the version and exit `0`. |
+| `agentory --smoke [SECS]` | Launch the app and quit after `SECS`. Used by the self-build check. |
+| Anything else | Print an error to stderr and exit `2`. |
 
 Agent sessions started by Agentory get the CLI on their `PATH` (a small `agentory` / `agentory.cmd` shim is written to `<config dir>/cli`), so an agent can call it directly.
 
@@ -21,7 +28,7 @@ Agent sessions started by Agentory get the CLI on their `PATH` (a small `agentor
 | Topic | Behavior |
 | --- | --- |
 | Output | Human-readable on a terminal. JSON when stdout is not a terminal, or when `--json` is passed. |
-| `--help`, `-h` | Print help for the area and exit `0`. Running an area with no command prints help and exits `2`. |
+| `--help`, `-h` | After the area: print its help and exit `0`. Running an area with no command prints help and exits `2`. |
 | Errors | Written to stderr (as `{"error": {"code", "message", "allowed"}}` in JSON mode). |
 | Exit codes | `0` success, `1` file/IO error, `2` bad usage, invalid value or invalid workflow. |
 
@@ -247,12 +254,20 @@ Drives the running app. It works only inside the [voice orchestrator](adr/0034-v
 
 | Command | Description |
 | --- | --- |
-| `agentory app state` | Page, selected project and active session. |
+| `agentory app state` | Page, selected project, focused project and active session. |
 | `agentory app projects` | Projects with their ids. |
+| `agentory app focus [--project P]` | Like **Focus** on a project: the sidebar lists only it and Global. The selected project when `--project` is omitted. |
+| `agentory app unfocus` | List every project again. |
 | `agentory app open PAGE [--project P]` | `sessions`, `settings`, `claude-settings`, `skills`, `docs`, `git`, `github`, `history`, `workflows`, `graphify` or `office`. |
 | `agentory app session list\|show\|new\|prompt\|select\|close` | Read, start, prompt, switch and close sessions. |
 | `agentory app session approve\|deny\|answer` | Answer another agent's dialog. |
 | `agentory app skill list\|search\|install\|enable\|disable\|remove` | Manage a project's skills. |
 | `agentory app command list\|run\|stop` | Run custom and detected commands in a terminal. |
+| `agentory app memory list` | The facts the orchestrator remembers, numbered. |
+| `agentory app memory add TEXT` | Remember one fact. |
+| `agentory app memory set N TEXT` | Replace entry `N` of `list`. |
+| `agentory app memory rm N` | Forget entry `N`. |
 
 The app asks the user before closing a working session, approving a permission, installing or removing a skill. In the orchestrator session it also asks before `commands add|set|rm`, `workflow apply|delete`, `workflow step rm` and changing `claude-command`.
+
+The memory is `orchestrator/memory.md` in the app's config folder, one bullet per fact, limited to 4 KB and loaded each time the orchestrator starts. `memory add`, `set` and `rm` always ask the user, showing the exact text. **Settings** has a button that opens the file.
