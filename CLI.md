@@ -255,9 +255,11 @@ Drives the running app. It works only inside the [voice orchestrator](adr/0034-v
 | Command | Description |
 | --- | --- |
 | `agentory app state` | Page, selected project, focused project and active session. |
-| `agentory app projects` | Projects with their ids. |
+| `agentory app projects` | Projects with their ids, and whether each one is expanded in the sidebar. |
 | `agentory app focus [--project P]` | Like **Focus** on a project: the sidebar lists only it and Global. The selected project when `--project` is omitted. |
 | `agentory app unfocus` | List every project again. |
+| `agentory app expand [--project P]` | Open the project's fold in the sidebar. If its rows would still be hidden, it also shows the sidebar, leaves compact mode, drops another project's focus or clears the search, and says which. |
+| `agentory app collapse [--project P]` | Close the project's fold. |
 | `agentory app open PAGE [--project P]` | `sessions`, `settings`, `claude-settings`, `skills`, `docs`, `git`, `github`, `history`, `workflows`, `graphify` or `office`. |
 | `agentory app session list\|show\|new\|prompt\|select\|close` | Read, start, prompt, switch and close sessions. |
 | `agentory app session approve\|deny\|answer` | Answer another agent's dialog. |
