@@ -13,7 +13,7 @@ use crate::route::Route;
 use crate::runtime;
 use crate::state::Stores;
 use crate::state::focus::Waiting;
-use crate::state::orchestrator::{EntryKind, Show};
+use crate::state::orchestrator::{EntryKind, Show, memory};
 use crate::state::sessions::{self, SessionKind};
 use crate::ui::chat::{Prompt, detect_prompt};
 
@@ -277,6 +277,8 @@ fn run(command: Command, reply: Reply, cx: &mut App) {
     match command {
         Command::State => reply.send(state(cx)),
         Command::Projects => reply.send(projects(cx)),
+        Command::Focus { project } => reply.send(focus(project.as_deref(), cx)),
+        Command::Unfocus => reply.send(unfocus(cx)),
         Command::Open { page, project } => reply.send(open(&page, project.as_deref(), cx)),
         Command::SessionList { project } => reply.send(session_list(project.as_deref(), cx)),
         Command::SessionShow(id) => reply.send(session_show(&id, cx)),
@@ -309,16 +311,22 @@ fn run(command: Command, reply: Reply, cx: &mut App) {
             reply.send(command_run(&name, project.as_deref(), cx))
         }
         Command::StopScript(id) => reply.send(command_stop(&id, cx)),
+        Command::MemoryList => reply.send(memory_list()),
+        Command::Memory(edit) => memory_edit(edit, reply, cx),
     }
 }
 
 fn state(cx: &App) -> Res {
     let stores = cx.global::<Stores>();
     let sessions = stores.sessions.read(cx);
-    let selected = stores.projects.read(cx).selected_project();
+    let projects = stores.projects.read(cx);
+    let selected = projects.selected_project();
+    let focused = projects.focused().and_then(|id| projects.get(id));
+    let brief = |p: &Project| json!({ "id": p.id, "name": p.display_name() });
     pretty(json!({
         "page": sessions.page_visible.then_some("sessions"),
-        "selectedProject": selected.map(|p| json!({ "id": p.id, "name": p.display_name() })),
+        "selectedProject": selected.map(brief),
+        "focusedProject": focused.map(brief),
         "activeSession": sessions.active_session().map(|s| json!({
             "id": s.id, "name": s.name, "status": status_name(s.status),
         })),
@@ -335,6 +343,22 @@ fn projects(cx: &App) -> Res {
         .map(|p| json!({ "id": p.id, "name": p.display_name(), "path": p.path }))
         .collect();
     pretty(Value::Array(items))
+}
+
+fn focus(wanted: Option<&str>, cx: &mut App) -> Res {
+    let project = project(wanted, cx)?;
+    let projects = cx.global::<Stores>().projects.clone();
+    projects.update(cx, |p, cx| p.set_focus(Some(&project.id), cx));
+    let name = project.display_name();
+    did("orchestrator.did.focus", &[("project", name)], cx);
+    Ok(format!("focused {name}"))
+}
+
+fn unfocus(cx: &mut App) -> Res {
+    let projects = cx.global::<Stores>().projects.clone();
+    projects.update(cx, |p, cx| p.set_focus(None, cx));
+    did("orchestrator.did.unfocus", &[], cx);
+    Ok("every project is listed".into())
 }
 
 fn open(page: &str, wanted: Option<&str>, cx: &mut App) -> Res {
@@ -792,6 +816,65 @@ fn command_stop(id: &str, cx: &mut App) -> Res {
     keys(id, b"\x03", cx)?;
     did("orchestrator.did.stop", &[("session", &target.name)], cx);
     Ok(format!("sent Ctrl+C to {}", target.name))
+}
+
+fn memory_list() -> Res {
+    let path = memory::path().ok_or("no config directory")?;
+    let items: Vec<Value> = memory::entries(&memory::read(&path)?)
+        .iter()
+        .zip(1..)
+        .map(|(text, n)| json!({ "n": n, "text": text }))
+        .collect();
+    pretty(Value::Array(items))
+}
+
+/// Memory reaches every later conversation, so each change waits for a yes to its exact text.
+fn memory_edit(edit: memory::Edit, reply: Reply, cx: &mut App) {
+    let prepared = memory::path()
+        .ok_or_else(|| "no config directory".to_string())
+        .and_then(|path| {
+            let before = memory::read(&path)?;
+            let change = memory::change(&before, &edit)?;
+            Ok((path, before, change))
+        });
+    let (path, before, change) = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => return reply.send(Err(e)),
+    };
+    let (title, done) = match edit {
+        memory::Edit::Add(_) => (
+            "orchestrator.confirm.memory_add",
+            "orchestrator.did.memory_add",
+        ),
+        memory::Edit::Set(..) => (
+            "orchestrator.confirm.memory_set",
+            "orchestrator.did.memory_set",
+        ),
+        memory::Edit::Remove(_) => (
+            "orchestrator.confirm.memory_rm",
+            "orchestrator.did.memory_rm",
+        ),
+    };
+    let detail = [&change.old, &change.new]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n→ ");
+    confirm(t(title), detail, reply, cx, move |reply, cx| {
+        // A hand edit while the question was up would be overwritten.
+        let written = memory::read(&path).and_then(|now| {
+            if now != before {
+                return Err("the memory changed meanwhile; see `memory list`".into());
+            }
+            memory::write(&path, &change.text)
+        });
+        if written.is_ok() {
+            let text = change.new.or(change.old).unwrap_or_default();
+            did(done, &[("text", &text)], cx);
+        }
+        reply.send(written.map(|()| "memory updated".into()));
+    });
 }
 
 #[cfg(test)]

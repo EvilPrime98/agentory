@@ -13,6 +13,8 @@ use crate::state::prefs;
 pub struct ProjectsStore {
     pub items: Vec<Project>,
     pub selected: Option<String>,
+    /// The only project the sidebar lists besides Global. Not saved.
+    focused: Option<String>,
     /// Bumped on every change so observers can memoize.
     pub revision: u64,
     pub detected: HashMap<String, Vec<DetectedCommand>>,
@@ -193,6 +195,17 @@ impl ProjectsStore {
 
     pub fn path_of(&self, id: &str) -> Option<PathBuf> {
         self.get(id).map(|p| p.path.clone())
+    }
+
+    pub fn focused(&self) -> Option<&str> {
+        self.focused.as_deref().filter(|id| self.get(id).is_some())
+    }
+
+    pub fn set_focus(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if self.focused.as_deref() != id {
+            self.focused = id.map(str::to_string);
+            cx.notify();
+        }
     }
 
     pub fn selected_project(&self) -> Option<&Project> {

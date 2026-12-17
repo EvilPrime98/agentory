@@ -12,6 +12,7 @@ use crate::platform::logging;
 use crate::route::{GoBack, Navigate};
 use crate::shortcuts::{self, ShortcutError};
 use crate::state::Stores;
+use crate::state::orchestrator::memory;
 use crate::state::prefs::{
     AUTO_ENTER_STEP_MS, BARE_EFFORTS, DEFAULT_DOC_PROMPT, DEFAULT_ISSUE_PROMPT,
     DEFAULT_WORKFLOW_TOOLS, MAX_AUTO_ENTER_MS, MAX_FONT, MAX_VAD_SILENCE_MS, MAX_WORKERS,
@@ -28,6 +29,7 @@ use crate::ui::components::text_area::{TextArea, TextAreaEvent};
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::pages::selfbuild_section;
 use crate::ui::theme::{self, ThemePref};
+use crate::ui::toast;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -1540,6 +1542,25 @@ impl SettingsPage {
                     },
                 )
                 .w_full(),
+            ));
+            rows.push(setting_row(
+                t("settings.orchestrator.memory"),
+                Some(t("settings.orchestrator.memory_hint").into()),
+                button(
+                    "open-orchestrator-memory",
+                    t("settings.orchestrator.open_memory"),
+                    ButtonVariant::Secondary,
+                    |_, _, cx| {
+                        let Some(path) = memory::path() else {
+                            return;
+                        };
+                        let opened = memory::create_if_missing(&path)
+                            .and_then(|()| open::that(&path).map_err(|e| e.to_string()));
+                        if let Err(e) = opened {
+                            toast::invalid(cx, e);
+                        }
+                    },
+                ),
             ));
         }
         rows

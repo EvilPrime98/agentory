@@ -24,6 +24,7 @@ macro_rules! icons {
 }
 
 icons! {
+    Arc => "arc",
     ArrowUp => "arrow-up",
     Branch => "branch",
     Burger => "burger",
@@ -55,6 +56,7 @@ icons! {
     Terminal => "terminal",
     Trash => "trash",
     Undo => "undo",
+    Warning => "warning",
     WinMinimize => "win-minimize",
     WinMaximize => "win-maximize",
     WinRestore => "win-restore",
