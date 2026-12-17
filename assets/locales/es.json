@@ -803,6 +803,8 @@
   "orchestrator.confirm.remove": "¿Eliminar {name} de {project}?",
   "orchestrator.did.focus": "Enfocado {project}",
   "orchestrator.did.unfocus": "Mostrando todos los proyectos",
+  "orchestrator.did.expand": "Desplegado {project}",
+  "orchestrator.did.collapse": "Plegado {project}",
   "orchestrator.did.open": "Abierto {page}",
   "orchestrator.did.new": "Agente iniciado en {project}",
   "orchestrator.did.prompt": "Enviado a {session}: {text}",

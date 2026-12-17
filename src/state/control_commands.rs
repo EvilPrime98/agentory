@@ -16,6 +16,7 @@ use crate::state::focus::Waiting;
 use crate::state::orchestrator::{EntryKind, Show, memory};
 use crate::state::sessions::{self, SessionKind};
 use crate::ui::chat::{Prompt, detect_prompt};
+use crate::ui::shell::sidebar::SidebarHandle;
 
 const SCREEN_LINES: usize = 40;
 const PROMPT_DELAY: Duration = Duration::from_millis(2500);
@@ -279,6 +280,7 @@ fn run(command: Command, reply: Reply, cx: &mut App) {
         Command::Projects => reply.send(projects(cx)),
         Command::Focus { project } => reply.send(focus(project.as_deref(), cx)),
         Command::Unfocus => reply.send(unfocus(cx)),
+        Command::Fold { project, expand } => reply.send(set_fold(project.as_deref(), expand, cx)),
         Command::Open { page, project } => reply.send(open(&page, project.as_deref(), cx)),
         Command::SessionList { project } => reply.send(session_list(project.as_deref(), cx)),
         Command::SessionShow(id) => reply.send(session_show(&id, cx)),
@@ -334,13 +336,21 @@ fn state(cx: &App) -> Res {
 }
 
 fn projects(cx: &App) -> Res {
+    let sidebar = cx.try_global::<SidebarHandle>().map(|h| h.0.read(cx));
     let items: Vec<Value> = cx
         .global::<Stores>()
         .projects
         .read(cx)
         .items
         .iter()
-        .map(|p| json!({ "id": p.id, "name": p.display_name(), "path": p.path }))
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.display_name(),
+                "path": p.path,
+                "expanded": sidebar.is_some_and(|s| s.is_expanded(&p.id)),
+            })
+        })
         .collect();
     pretty(Value::Array(items))
 }
@@ -359,6 +369,27 @@ fn unfocus(cx: &mut App) -> Res {
     projects.update(cx, |p, cx| p.set_focus(None, cx));
     did("orchestrator.did.unfocus", &[], cx);
     Ok("every project is listed".into())
+}
+
+fn set_fold(wanted: Option<&str>, expand: bool, cx: &mut App) -> Res {
+    let project = project(wanted, cx)?;
+    let sidebar = cx
+        .try_global::<SidebarHandle>()
+        .map(|h| h.0.clone())
+        .ok_or("the sidebar is not ready")?;
+    let revealed = sidebar.update(cx, |s, cx| s.set_expanded(&project, expand, cx));
+    let name = project.display_name();
+    let (key, done) = if expand {
+        ("orchestrator.did.expand", "expanded")
+    } else {
+        ("orchestrator.did.collapse", "collapsed")
+    };
+    did(key, &[("project", name)], cx);
+    Ok(if revealed.is_empty() {
+        format!("{done} {name}")
+    } else {
+        format!("{done} {name}; also {}", revealed.join(", "))
+    })
 }
 
 fn open(page: &str, wanted: Option<&str>, cx: &mut App) -> Res {
