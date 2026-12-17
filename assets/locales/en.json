@@ -803,6 +803,8 @@
   "orchestrator.confirm.remove": "Remove {name} from {project}?",
   "orchestrator.did.focus": "Focused on {project}",
   "orchestrator.did.unfocus": "Showing every project",
+  "orchestrator.did.expand": "Expanded {project}",
+  "orchestrator.did.collapse": "Collapsed {project}",
   "orchestrator.did.open": "Opened {page}",
   "orchestrator.did.new": "Started an agent in {project}",
   "orchestrator.did.prompt": "Sent to {session}: {text}",

@@ -10,6 +10,10 @@ pub enum Command {
         project: Option<String>,
     },
     Unfocus,
+    Fold {
+        project: Option<String>,
+        expand: bool,
+    },
     Open {
         page: String,
         project: Option<String>,
@@ -91,6 +95,10 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         ["projects"] => Command::Projects,
         ["focus"] => Command::Focus { project },
         ["unfocus"] => Command::Unfocus,
+        [verb @ ("expand" | "collapse")] => Command::Fold {
+            project,
+            expand: *verb == "expand",
+        },
         ["open", page] if PAGES.contains(page) => Command::Open {
             page: one(page),
             project,
@@ -235,6 +243,8 @@ pub fn help_text() -> String {
          agentory app projects\n  \
          agentory app focus [--project P]                 the sidebar hides the other projects\n  \
          agentory app unfocus                             list every project again\n  \
+         agentory app expand [--project P]                open its sidebar fold, revealing it\n  \
+         agentory app collapse [--project P]              close its sidebar fold\n  \
          agentory app open PAGE [--project P]             {pages}\n  \
          agentory app session list [--project P]\n  \
          agentory app session show ID                     status, last result, question, screen\n  \
@@ -285,6 +295,20 @@ mod tests {
             }
         );
         assert_eq!(parse(&argv("unfocus")).unwrap(), Command::Unfocus);
+        assert_eq!(
+            parse(&argv("expand --project api")).unwrap(),
+            Command::Fold {
+                project: Some("api".into()),
+                expand: true
+            }
+        );
+        assert_eq!(
+            parse(&argv("collapse")).unwrap(),
+            Command::Fold {
+                project: None,
+                expand: false
+            }
+        );
         assert_eq!(
             parse(&argv("session answer s1 2")).unwrap(),
             Command::Answer {

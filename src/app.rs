@@ -39,7 +39,7 @@ use crate::ui::pages::skills::SkillsPage;
 use crate::ui::pages::workflows::WorkflowsPage;
 use crate::ui::project_rename::{self, ProjectRename};
 use crate::ui::shell::header::header;
-use crate::ui::shell::sidebar::Sidebar;
+use crate::ui::shell::sidebar::{Sidebar, SidebarHandle};
 use crate::ui::shell::usage_pill::UsagePill;
 use crate::ui::theme;
 use crate::ui::toast::{self, ToastHost};
@@ -221,6 +221,7 @@ impl AppRoot {
         crate::state::dispatch::watch(stores.clone(), cx);
 
         let sidebar = cx.new(|cx| Sidebar::new(stores.clone(), cx));
+        cx.set_global(SidebarHandle(sidebar.clone()));
         let usage_pill = cx.new(|cx| UsagePill::new(stores.clone(), cx));
         let sessions_store = stores.sessions.clone();
         let orchestrator = stores.orchestrator.clone();

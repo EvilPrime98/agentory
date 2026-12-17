@@ -149,8 +149,25 @@ fn page_applies(page: &str, is_global: bool) -> bool {
     }
 }
 
+/// Lets the orchestrator's commands reach the fold state, which lives in this view.
+pub struct SidebarHandle(pub gpui::Entity<Sidebar>);
+
+impl gpui::Global for SidebarHandle {}
+
+fn name_matches(project: &Project, query: &str) -> bool {
+    query.is_empty()
+        || if project.is_global() {
+            t("sidebar.global").to_lowercase().contains(query)
+        } else {
+            [project.display_name(), &project.name]
+                .iter()
+                .any(|n| n.to_lowercase().contains(query))
+        }
+}
+
 pub struct Sidebar {
     stores: Stores,
+    scroll_after_fold: Option<String>,
     drop_hint: Option<(String, bool)>,
     folds: HashMap<String, Fold>,
     picker_open: bool,
@@ -239,6 +256,7 @@ impl Sidebar {
             search,
             scrollbar: Scrollbar::new(),
             stores,
+            scroll_after_fold: None,
             drop_hint: None,
             folds: HashMap::new(),
             picker_open: false,
@@ -298,6 +316,56 @@ impl Sidebar {
         let fold = Fold::toggle(self.folds.get(project_id).copied(), false);
         self.folds.insert(project_id.to_string(), fold);
         rerender_after(fold, cx);
+    }
+
+    pub fn is_expanded(&self, project_id: &str) -> bool {
+        self.folds.get(project_id).is_some_and(|f| f.open())
+    }
+
+    pub fn set_expanded(
+        &mut self,
+        project: &Project,
+        expand: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<&'static str> {
+        if self.is_expanded(&project.id) != expand {
+            self.toggle_fold(&project.id, cx);
+        }
+        let mut revealed = Vec::new();
+        if !expand {
+            return revealed;
+        }
+        if self.stores.prefs.read(cx).prefs.sidebar_collapsed {
+            self.stores
+                .prefs
+                .update(cx, |p, cx| p.update(cx, |p| p.sidebar_collapsed = false));
+            revealed.push("showed the sidebar");
+        }
+        if self.compact {
+            self.compact = false;
+            revealed.push("left compact mode");
+        }
+        let projects = self.stores.projects.read(cx);
+        if !project.is_global() && projects.focused().is_some_and(|f| f != project.id) {
+            self.stores
+                .projects
+                .update(cx, |p, cx| p.set_focus(None, cx));
+            revealed.push("dropped the focus on another project");
+        }
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let child_match = self
+            .stores
+            .sessions
+            .read(cx)
+            .for_project(&project.id)
+            .any(|s| s.name.to_lowercase().contains(&query));
+        if !name_matches(project, &query) && !child_match {
+            self.search.update(cx, |input, cx| input.set_value("", cx));
+            revealed.push("cleared the sidebar search");
+        }
+        self.scroll_after_fold = Some(project.id.clone());
+        cx.notify();
+        revealed
     }
 
     fn toggle_commands(&mut self, project_id: &str, cx: &mut Context<Self>) {
@@ -993,14 +1061,7 @@ impl Sidebar {
         let projects = self.stores.projects.read(cx);
         let selected = projects.selected.as_deref() == Some(project.id.as_str());
         let fold = self.folds.get(&project.id).copied();
-        let name_matches = query.is_empty()
-            || if project.is_global() {
-                t("sidebar.global").to_lowercase().contains(query)
-            } else {
-                [project.display_name(), &project.name]
-                    .iter()
-                    .any(|n| n.to_lowercase().contains(query))
-            };
+        let name_matches = name_matches(project, query);
         let keep = |name: &str| name_matches || name.to_lowercase().contains(query);
         let sessions: Vec<_> = self
             .stores
@@ -1970,11 +2031,20 @@ impl Render for Sidebar {
             self.modify_block(cx)
         };
         let focused = self.stores.projects.read(cx).focused().map(str::to_string);
-        let blocks: Vec<_> = projects
+        let (ids, blocks): (Vec<_>, Vec<_>) = projects
             .iter()
             .filter(|p| p.is_global() || focused.as_ref().is_none_or(|f| f == &p.id))
-            .filter_map(|p| self.project_block(p, &query, cx))
-            .collect();
+            .filter_map(|p| Some((p.id.as_str(), self.project_block(p, &query, cx)?)))
+            .unzip();
+        if let Some(id) = &self.scroll_after_fold
+            && !self.folds.get(id).is_some_and(Fold::running)
+        {
+            if let Some(ix) = ids.iter().position(|shown| shown == id) {
+                let before = usize::from(modify.is_some());
+                self.scrollbar.handle().scroll_to_item(before + ix);
+            }
+            self.scroll_after_fold = None;
+        }
         let empty = projects.iter().all(Project::is_global) && !searching;
         let no_match = searching && blocks.is_empty();
         let pages_popup = (self.pages_menu && !self.compact).then(|| {
