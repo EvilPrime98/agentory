@@ -236,6 +236,28 @@ fn read_line(p: &mut vt100::Parser, scrolled: u64, line: u64) -> Option<LineText
     Some(LineText { cells, wrapped })
 }
 
+fn recent_text(p: &mut vt100::Parser, max: usize) -> String {
+    let history = history_len(p) as u64;
+    let end = history + u64::from(p.screen().size().0);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for i in end.saturating_sub(max as u64)..end {
+        let Some(row) = read_line(p, history, i) else {
+            continue;
+        };
+        line.extend(row.cells);
+        if !row.wrapped {
+            lines.push(line.trim_end().to_string());
+            line.clear();
+        }
+    }
+    lines.push(line.trim_end().to_string());
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
 #[derive(Clone, PartialEq)]
 struct LinkHit {
     url: String,
@@ -461,6 +483,12 @@ impl Terminal {
         !self.exited && self.pty.as_ref().is_some_and(|p| p.has_children())
     }
 
+    /// Is a program the shell started still running? Unlike `is_busy`, idle Git Bash and WSL
+    /// answer no; their own commands may not be seen, so also look for the prompt.
+    pub fn runs_program(&self) -> bool {
+        !self.exited && self.pty.as_ref().is_some_and(|p| p.runs_program())
+    }
+
     pub fn kill(&mut self) {
         if let Some(p) = &mut self.pty {
             p.kill();
@@ -475,6 +503,33 @@ impl Terminal {
         let text = p.screen().rows(0, cols).collect::<Vec<_>>().join("\n");
         p.set_scrollback(view);
         text
+    }
+
+    pub fn cursor_line(&self) -> String {
+        let mut p = lock(&self.parser);
+        let view = p.screen().scrollback();
+        p.set_scrollback(0);
+        let (row, col) = p.screen().cursor_position();
+        let text = p.screen().contents_between(row, 0, row, col);
+        p.set_scrollback(view);
+        text
+    }
+
+    /// The last `max` lines of history and screen, without trailing blank ones.
+    pub fn recent_text(&self, max: usize) -> String {
+        recent_text(&mut lock(&self.parser), max)
+    }
+
+    /// Press a key named as in gpui keystrokes (`escape`, `ctrl-c`).
+    pub fn press(&mut self, keystroke: &str) -> bool {
+        let app_cursor = lock(&self.parser).screen().application_cursor();
+        let bytes = Keystroke::parse(keystroke)
+            .ok()
+            .and_then(|ks| key_bytes(&ks, app_cursor));
+        if let Some(bytes) = &bytes {
+            self.send(bytes);
+        }
+        bytes.is_some()
     }
 
     pub fn answers(&self) -> u64 {
@@ -1515,6 +1570,21 @@ impl Render for Terminal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_text_reaches_into_history_and_joins_wrapped_rows() {
+        let mut p = vt100::Parser::new(3, 10, 100);
+        for n in 0..20 {
+            p.process(format!("line {n}\r\n").as_bytes());
+        }
+        p.process(b"abcdefghijklm\r\n");
+        assert_eq!(
+            recent_text(&mut p, 6),
+            "line 17\nline 18\nline 19\nabcdefghijklm"
+        );
+        assert_eq!(recent_text(&mut p, 100).lines().count(), 21);
+        assert_eq!(p.screen().scrollback(), 0);
+    }
+
     use super::*;
 
     fn keys(s: &str, app: bool) -> Option<Vec<u8>> {

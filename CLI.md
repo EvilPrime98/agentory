@@ -265,11 +265,17 @@ Drives the running app. It works only inside the [voice orchestrator](adr/0034-v
 | `agentory app session approve\|deny\|answer` | Answer another agent's dialog. |
 | `agentory app skill list\|search\|install\|enable\|disable\|remove` | Manage a project's skills. |
 | `agentory app command list\|run\|stop` | Run custom and detected commands in a terminal. |
+| `agentory app terminal open [--project P] [--shell S]` | Open a terminal (`pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` or `shell`) and wait for its prompt. Without `--shell`, the project's default or the last used one. |
+| `agentory app terminal run ID TEXT` | Type one command line at an empty prompt. |
+| `agentory app terminal send ID TEXT` | Type one line to answer what a running program asks. |
+| `agentory app terminal key ID KEY` | Press `enter`, `esc`, `tab`, `up`, `down`, `left`, `right`, `ctrl-c` or `ctrl-d`. |
 | `agentory app memory list` | The facts the orchestrator remembers, numbered. |
 | `agentory app memory add TEXT` | Remember one fact. |
 | `agentory app memory set N TEXT` | Replace entry `N` of `list`. |
 | `agentory app memory rm N` | Forget entry `N`. |
 
 The app asks the user before closing a working session, approving a permission, installing or removing a skill. In the orchestrator session it also asks before `commands add|set|rm`, `workflow apply|delete`, `workflow step rm` and changing `claude-command`.
+
+The `terminal` commands work on any shell terminal, not on agent sessions. Everything they type waits for a yes to the exact text, except `ctrl-c`. Each one returns up to 200 lines of output with a `state`: `finished` (back at the prompt), `waiting_or_silent` (no new output for 8 seconds and no prompt) or `running` (still going after 60 seconds, or less when the confirmation took long).
 
 The memory is `orchestrator/memory.md` in the app's config folder, one bullet per fact, limited to 4 KB and loaded each time the orchestrator starts. `memory add`, `set` and `rm` always ask the user, showing the exact text. **Settings** has a button that opens the file.

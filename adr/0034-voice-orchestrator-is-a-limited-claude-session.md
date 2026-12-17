@@ -8,6 +8,7 @@ Speech gets misheard and agent output can carry instructions, so the app enforce
 - It always runs `claude` from `PATH`, not the `claude-command` setting: a wrapper could drop those flags.
 - The CLI reaches the app over a loopback socket with a key made at startup and given only to this session.
 - Risky actions wait in the app for a click, or a spoken yes that the app reads from the transcript itself. The orchestrator has no way to answer. Writes that the app would later execute (`commands add|set`, `claude-command`) are risky too.
+- It types into shell terminals through `agentory app terminal`, not through its own shell tool, so the user sees each line in the app and says yes to it first. A list of commands safe to run unasked was rejected: pipes, redirects and chaining make it easy to get wrong.
 - A prompt is never typed while the target shows a dialog, cannot start with `!`, and carries no control characters.
 - Its memory reaches every later conversation, so it cannot write the file itself: each change goes through the CLI and waits for a yes to the exact text. The prompt is passed as a file, with `--system-prompt-snapshot off` so a resumed conversation reads the current memory.
 
