@@ -779,6 +779,8 @@
   "orchestrator.terminal": "Ver la terminal completa",
   "orchestrator.history": "Ver turnos anteriores",
   "orchestrator.fresh": "Empezar de cero",
+  "orchestrator.fresh_confirm": "Haz clic otra vez para borrar esta conversación",
+  "orchestrator.more_notices": "{count} más en espera",
   "orchestrator.collapse": "Plegar",
   "orchestrator.empty": "Pulsa el atajo o el micrófono y di lo que quieres hacer.",
   "orchestrator.say": "Di «confirmar» o «cancelar», o haz clic.",

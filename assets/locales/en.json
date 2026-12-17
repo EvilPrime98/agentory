@@ -779,6 +779,8 @@
   "orchestrator.terminal": "Show the full terminal",
   "orchestrator.history": "Show earlier turns",
   "orchestrator.fresh": "Start fresh",
+  "orchestrator.fresh_confirm": "Click again to clear this conversation",
+  "orchestrator.more_notices": "{count} more waiting",
   "orchestrator.collapse": "Collapse",
   "orchestrator.empty": "Press the hotkey or the mic and say what you want done.",
   "orchestrator.say": "Say “confirm” or “cancel”, or click.",
