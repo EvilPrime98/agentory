@@ -9,18 +9,25 @@ use crate::cli::app::{self, Command};
 use crate::control::{Op, Reply, Request};
 use crate::i18n::{t, t_args};
 use crate::model::{Project, SessionStatus};
+use crate::platform::shells;
 use crate::route::Route;
 use crate::runtime;
 use crate::state::Stores;
 use crate::state::focus::Waiting;
-use crate::state::orchestrator::{EntryKind, Show, memory};
+use crate::state::orchestrator::{EntryKind, Show, memory, shell};
 use crate::state::sessions::{self, SessionKind};
 use crate::ui::chat::{Prompt, detect_prompt};
 use crate::ui::shell::sidebar::SidebarHandle;
+use crate::ui::terminal::Terminal;
 
 const SCREEN_LINES: usize = 40;
 const PROMPT_DELAY: Duration = Duration::from_millis(2500);
 const PROMPT_WAIT: Duration = Duration::from_secs(90);
+/// How long a terminal command is waited for once it has been typed.
+const COMMAND_WAIT: Duration = Duration::from_secs(60);
+/// Counted from the request's arrival, confirmation included: the caller gives up soon after.
+const REPLY_BY: Duration = Duration::from_secs(105);
+const OUTPUT_LINES: usize = 200;
 
 type Res = Result<String, String>;
 
@@ -313,6 +320,12 @@ fn run(command: Command, reply: Reply, cx: &mut App) {
             reply.send(command_run(&name, project.as_deref(), cx))
         }
         Command::StopScript(id) => reply.send(command_stop(&id, cx)),
+        Command::TerminalOpen { project, shell } => {
+            terminal_open(project.as_deref(), shell.as_deref(), reply, cx)
+        }
+        Command::TerminalRun { id, text } => terminal_type(&id, &text, Typing::Run, reply, cx),
+        Command::TerminalSend { id, text } => terminal_type(&id, &text, Typing::Send, reply, cx),
+        Command::TerminalKey { id, key } => terminal_key(&id, &key, reply, cx),
         Command::MemoryList => reply.send(memory_list()),
         Command::Memory(edit) => memory_edit(edit, reply, cx),
     }
@@ -847,6 +860,228 @@ fn command_stop(id: &str, cx: &mut App) -> Res {
     keys(id, b"\x03", cx)?;
     did("orchestrator.did.stop", &[("session", &target.name)], cx);
     Ok(format!("sent Ctrl+C to {}", target.name))
+}
+
+struct ShellTarget {
+    id: String,
+    name: String,
+    project: String,
+    terminal: gpui::Entity<Terminal>,
+}
+
+fn shell_target(id: &str, cx: &App) -> Result<ShellTarget, String> {
+    let stores = cx.global::<Stores>();
+    let session = stores
+        .sessions
+        .read(cx)
+        .get(id)
+        .ok_or_else(|| format!("no session `{id}`; see `agentory app session list`"))?;
+    if session.kind.is_agent() {
+        return Err("that session is an agent; use `session prompt`".into());
+    }
+    if session.terminal.read(cx).exited {
+        return Err("that terminal has exited".into());
+    }
+    let project = stores.projects.read(cx).get(&session.project_id);
+    Ok(ShellTarget {
+        id: session.id.clone(),
+        name: session.name.clone(),
+        project: project.map_or_else(String::new, |p| p.display_name().to_string()),
+        terminal: session.terminal.clone(),
+    })
+}
+
+/// Reply with the terminal's output once it settles.
+fn follow_terminal(id: String, deadline: Instant, reply: Reply, cx: &mut App) {
+    let Ok(target) = shell_target(&id, cx) else {
+        return reply.send(Ok("the terminal closed".into()));
+    };
+    let screen = target.terminal.read(cx).screen_text();
+    let mut watch = shell::Watch::new(screen, Instant::now(), deadline);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let result = cx.update(|cx| {
+                let Ok(target) = shell_target(&id, cx) else {
+                    return Some(Ok("the terminal closed".to_string()));
+                };
+                let terminal = target.terminal.read(cx);
+                let outcome = watch.observe(
+                    Instant::now(),
+                    terminal.screen_text(),
+                    &terminal.cursor_line(),
+                    || terminal.runs_program(),
+                )?;
+                Some(pretty(json!({
+                    "session": target.id,
+                    "state": outcome.name(),
+                    "output": terminal.recent_text(OUTPUT_LINES),
+                })))
+            });
+            if let Some(result) = result {
+                return reply.send(result);
+            }
+        }
+    })
+    .detach();
+}
+
+fn terminal_open(wanted: Option<&str>, wanted_shell: Option<&str>, reply: Reply, cx: &mut App) {
+    let opened = project(wanted, cx).and_then(|project| {
+        let shells = shells::detect();
+        let prefs = &cx.global::<Stores>().prefs.read(cx).prefs;
+        let found = match wanted_shell {
+            Some(wanted) => shells.iter().find(|s| {
+                s.id.eq_ignore_ascii_case(wanted) || s.label.eq_ignore_ascii_case(wanted)
+            }),
+            None => shells::pick(
+                &shells,
+                project
+                    .default_shell
+                    .as_deref()
+                    .unwrap_or(&prefs.last_shell),
+            ),
+        };
+        let found = found.ok_or_else(|| {
+            let ids: Vec<&str> = shells.iter().map(|s| s.id).collect();
+            format!("no such shell; this machine has {}", ids.join(", "))
+        })?;
+        let font_size = prefs.terminal_font_size;
+        let projects = cx.global::<Stores>().projects.clone();
+        projects.update(cx, |p, cx| p.select(&project.id, cx));
+        let sessions = cx.global::<Stores>().sessions.clone();
+        let id = sessions.update(cx, |s, cx| {
+            s.start_shell(&project, found, project.path.clone(), font_size, cx)?;
+            s.active.clone().ok_or_else(|| "no terminal".to_string())
+        })?;
+        show(Route::Sessions, cx);
+        did(
+            "orchestrator.did.terminal",
+            &[("shell", found.label), ("project", project.display_name())],
+            cx,
+        );
+        Ok(id)
+    });
+    match opened {
+        Ok(id) => follow_terminal(id, Instant::now() + COMMAND_WAIT, reply, cx),
+        Err(e) => reply.send(Err(e)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Typing {
+    /// A command line, only at an idle prompt.
+    Run,
+    /// An answer to whatever is on the cursor's line.
+    Send,
+}
+
+fn ready_for(typing: Typing, terminal: &Terminal) -> Result<(), String> {
+    if typing == Typing::Run
+        && (!shell::at_prompt(&terminal.cursor_line()) || terminal.runs_program())
+    {
+        return Err(
+            "that terminal is not at an empty prompt; see `session show`, then use send or key, \
+             or open another terminal"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn terminal_type(id: &str, text: &str, typing: Typing, reply: Reply, cx: &mut App) {
+    let arrived = Instant::now();
+    let checked = shell::clean_line(text).and_then(|text| {
+        let target = shell_target(id, cx)?;
+        ready_for(typing, target.terminal.read(cx))?;
+        Ok((target, text.to_string()))
+    });
+    let (target, text) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return reply.send(Err(e)),
+    };
+    let asked = target.terminal.read(cx).cursor_line();
+    let (title, detail) = match typing {
+        Typing::Run => ("orchestrator.confirm.run", text.clone()),
+        Typing::Send => (
+            "orchestrator.confirm.send",
+            format!("{}\n→ {text}", asked.trim()),
+        ),
+    };
+    let title = t_args(
+        title,
+        &[("session", &target.name), ("project", &target.project)],
+    );
+    confirm(title, detail, reply, cx, move |reply, cx| {
+        // Type only into the terminal as the user was shown it.
+        let now = shell_target(&target.id, cx).and_then(|now| {
+            let terminal = now.terminal.read(cx);
+            ready_for(typing, terminal)?;
+            if typing == Typing::Send && terminal.cursor_line() != asked {
+                return Err("the terminal changed meanwhile; see `session show`".into());
+            }
+            Ok(())
+        });
+        if let Err(e) = now {
+            return reply.send(Err(e));
+        }
+        let sessions = cx.global::<Stores>().sessions.clone();
+        sessions.update(cx, |s, cx| s.submit(&target.id, &text, cx));
+        did(
+            "orchestrator.did.type",
+            &[("session", &target.name), ("text", &text)],
+            cx,
+        );
+        let deadline = (Instant::now() + COMMAND_WAIT).min(arrived + REPLY_BY);
+        follow_terminal(target.id, deadline, reply, cx);
+    });
+}
+
+fn terminal_key(id: &str, key: &str, reply: Reply, cx: &mut App) {
+    let arrived = Instant::now();
+    let target = match shell_target(id, cx) {
+        Ok(target) => target,
+        Err(e) => return reply.send(Err(e)),
+    };
+    let Some((name, keystroke)) = shell::KEYS.iter().copied().find(|(name, _)| *name == key) else {
+        return reply.send(Err(format!("unknown key `{key}`")));
+    };
+    let asked = target.terminal.read(cx).cursor_line();
+    let title = t_args(
+        "orchestrator.confirm.key",
+        &[
+            ("key", name),
+            ("session", &target.name),
+            ("project", &target.project),
+        ],
+    );
+    let detail = asked.trim().to_string();
+    let press = move |reply: Reply, cx: &mut App| {
+        target.terminal.update(cx, |t, _| t.press(keystroke));
+        did(
+            "orchestrator.did.type",
+            &[("session", &target.name), ("text", name)],
+            cx,
+        );
+        let deadline = (Instant::now() + COMMAND_WAIT).min(arrived + REPLY_BY);
+        follow_terminal(target.id, deadline, reply, cx);
+    };
+    if name == shell::INTERRUPT {
+        return press(reply, cx);
+    }
+    let id = id.to_string();
+    confirm(title, detail, reply, cx, move |reply, cx| {
+        let unchanged =
+            shell_target(&id, cx).is_ok_and(|now| now.terminal.read(cx).cursor_line() == asked);
+        if !unchanged {
+            return reply.send(Err(
+                "the terminal changed meanwhile; see `session show`".into()
+            ));
+        }
+        press(reply, cx)
+    });
 }
 
 fn memory_list() -> Res {

@@ -1,6 +1,7 @@
 use super::{take_flag, workflow::take_value};
 use crate::control::{self, Op};
 use crate::state::orchestrator::memory::Edit;
+use crate::state::orchestrator::shell;
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -65,6 +66,22 @@ pub enum Command {
         project: Option<String>,
     },
     StopScript(String),
+    TerminalOpen {
+        project: Option<String>,
+        shell: Option<String>,
+    },
+    TerminalRun {
+        id: String,
+        text: String,
+    },
+    TerminalSend {
+        id: String,
+        text: String,
+    },
+    TerminalKey {
+        id: String,
+        key: String,
+    },
     MemoryList,
     Memory(Edit),
 }
@@ -85,6 +102,16 @@ pub const PAGES: [&str; 11] = [
 
 pub fn parse(argv: &[String]) -> Result<Command, String> {
     let mut args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    // Typed text is taken as is, even when it looks like a flag.
+    if let ["terminal", verb @ ("run" | "send"), id, text] = args.as_slice() {
+        let (id, text) = (id.to_string(), text.to_string());
+        return Ok(if *verb == "run" {
+            Command::TerminalRun { id, text }
+        } else {
+            Command::TerminalSend { id, text }
+        });
+    }
+    let shell = take_value(&mut args, "--shell").map_err(|e| e.message)?;
     let project = take_value(&mut args, "--project").map_err(|e| e.message)?;
     let prompt = take_value(&mut args, "--prompt").map_err(|e| e.message)?;
     let worktree = take_flag(&mut args, "--worktree");
@@ -154,6 +181,17 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             project,
         },
         ["command", "stop", id] => Command::StopScript(one(id)),
+        ["terminal", "open"] => Command::TerminalOpen { project, shell },
+        ["terminal", "key", id, key] if shell::KEYS.iter().any(|(name, _)| name == key) => {
+            Command::TerminalKey {
+                id: one(id),
+                key: one(key),
+            }
+        }
+        ["terminal", "key", _, key] => {
+            let names: Vec<&str> = shell::KEYS.iter().map(|(name, _)| *name).collect();
+            return Err(format!("unknown key `{key}` (one of {})", names.join(", ")));
+        }
         ["memory", "list"] => Command::MemoryList,
         ["memory", "add", text] => Command::Memory(Edit::Add(one(text))),
         ["memory", "set", n, text] => Command::Memory(Edit::Set(entry_number(n)?, one(text))),
@@ -184,7 +222,10 @@ pub fn needs_confirmation(argv: &[String]) -> bool {
 
 fn wants_help(argv: &[String]) -> bool {
     let mut args: Vec<&str> = argv.iter().map(String::as_str).collect();
-    for flag in ["--project", "--prompt"] {
+    if let ["terminal", "run" | "send", _, _] = args.as_slice() {
+        return false;
+    }
+    for flag in ["--project", "--prompt", "--shell"] {
         // A flag left without a value stays put, and `parse` reports it.
         let _ = take_value(&mut args, flag);
     }
@@ -261,12 +302,19 @@ pub fn help_text() -> String {
          agentory app command list [--project P]\n  \
          agentory app command run ID|LABEL [--project P]\n  \
          agentory app command stop SESSION_ID             sends Ctrl+C\n  \
+         agentory app terminal open [--project P] [--shell S]\n  \
+         agentory app terminal run ID TEXT                a command line at a shell prompt\n  \
+         agentory app terminal send ID TEXT               answers what a running program asks\n  \
+         agentory app terminal key ID KEY                 {keys}\n  \
          agentory app memory list                         what is remembered, numbered\n  \
          agentory app memory add TEXT                     only when the user asks\n  \
          agentory app memory set N TEXT | rm N\n\n\
-         P is a project id, name or folder; the selected project when omitted. Risky actions wait \
-         for the user to confirm in the app.",
-        pages = PAGES.join(", ")
+         P is a project id, name or folder; the selected project when omitted. S is a shell such \
+         as pwsh or git-bash; the project's or last used one when omitted. `terminal` commands wait \
+         for the shell and return its recent output. Risky actions, and everything typed into a \
+         terminal but ctrl-c, wait for the user to confirm in the app.",
+        pages = PAGES.join(", "),
+        keys = shell::KEYS.map(|(name, _)| name).join(" ")
     )
 }
 
@@ -339,6 +387,33 @@ mod tests {
         ] {
             assert!(!wants_help(&argv(not_help)), "{not_help}");
         }
+    }
+
+    #[test]
+    fn terminal_commands_parse() {
+        let terminal = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            assert!(!wants_help(&args), "{args:?}");
+            parse(&args)
+        };
+        assert_eq!(
+            terminal(&["terminal", "open", "--shell", "git-bash"]),
+            Ok(Command::TerminalOpen {
+                project: None,
+                shell: Some("git-bash".into())
+            })
+        );
+        for text in ["git log -h", "--help", "--project"] {
+            assert_eq!(
+                terminal(&["terminal", "run", "t1", text]),
+                Ok(Command::TerminalRun {
+                    id: "t1".into(),
+                    text: text.into()
+                })
+            );
+        }
+        assert!(terminal(&["terminal", "key", "t1", "ctrl-c"]).is_ok());
+        assert!(terminal(&["terminal", "key", "t1", "f5"]).is_err());
     }
 
     #[test]

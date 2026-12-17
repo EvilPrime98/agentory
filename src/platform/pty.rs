@@ -26,6 +26,9 @@ pub trait Pty: Send {
     fn has_exited(&mut self) -> bool;
     /// Does the child have running child processes of its own (a shell running a command)?
     fn has_children(&self) -> bool;
+    /// Like `has_children`, but not counting the processes a shell's launcher always keeps: Git
+    /// Bash and WSL never have no children.
+    fn runs_program(&self) -> bool;
 }
 
 pub struct Spawned {
@@ -73,6 +76,38 @@ impl Pty for PortablePty {
         );
         system.refresh_processes(ProcessesToUpdate::All);
         system.processes().values().any(|p| p.parent() == Some(pid))
+    }
+
+    fn runs_program(&self) -> bool {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+        let Some(pid) = self.child.process_id() else {
+            return false;
+        };
+        let mut system = System::new_with_specifics(
+            RefreshKind::new().with_processes(ProcessRefreshKind::new()),
+        );
+        system.refresh_processes(ProcessesToUpdate::All);
+        let pid = sysinfo::Pid::from_u32(pid);
+        let Some(shell) = system.process(pid).map(|p| p.name()) else {
+            return false;
+        };
+        let mut launched = vec![pid];
+        while let Some(parent) = launched.pop() {
+            for (child, p) in system.processes() {
+                if p.parent() != Some(parent) {
+                    continue;
+                }
+                if p.name() == shell {
+                    launched.push(*child);
+                } else if !["conhost.exe", "wslhost.exe"]
+                    .iter()
+                    .any(|helper| p.name().eq_ignore_ascii_case(helper))
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
