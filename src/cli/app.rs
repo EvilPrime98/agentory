@@ -1,10 +1,15 @@
 use super::{take_flag, workflow::take_value};
 use crate::control::{self, Op};
+use crate::state::orchestrator::memory::Edit;
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
     State,
     Projects,
+    Focus {
+        project: Option<String>,
+    },
+    Unfocus,
     Open {
         page: String,
         project: Option<String>,
@@ -56,6 +61,8 @@ pub enum Command {
         project: Option<String>,
     },
     StopScript(String),
+    MemoryList,
+    Memory(Edit),
 }
 
 pub const PAGES: [&str; 11] = [
@@ -82,6 +89,8 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
     let command = match args.as_slice() {
         ["state"] => Command::State,
         ["projects"] => Command::Projects,
+        ["focus"] => Command::Focus { project },
+        ["unfocus"] => Command::Unfocus,
         ["open", page] if PAGES.contains(page) => Command::Open {
             page: one(page),
             project,
@@ -137,9 +146,20 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
             project,
         },
         ["command", "stop", id] => Command::StopScript(one(id)),
+        ["memory", "list"] => Command::MemoryList,
+        ["memory", "add", text] => Command::Memory(Edit::Add(one(text))),
+        ["memory", "set", n, text] => Command::Memory(Edit::Set(entry_number(n)?, one(text))),
+        ["memory", "rm", n] => Command::Memory(Edit::Remove(entry_number(n)?)),
         _ => return Err("unknown command. See `agentory app --help`".into()),
     };
     Ok(command)
+}
+
+fn entry_number(n: &str) -> Result<usize, String> {
+    n.parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| "give the entry's number from `memory list`".into())
 }
 
 /// Whether a command of another CLI area needs the user's yes when the orchestrator runs it: it
@@ -154,13 +174,22 @@ pub fn needs_confirmation(argv: &[String]) -> bool {
     }
 }
 
+fn wants_help(argv: &[String]) -> bool {
+    let mut args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    for flag in ["--project", "--prompt"] {
+        // A flag left without a value stays put, and `parse` reports it.
+        let _ = take_value(&mut args, flag);
+    }
+    take_flag(&mut args, "--worktree");
+    take_flag(&mut args, "--global");
+    if let ["session", "prompt", _, _] = args.as_slice() {
+        return false;
+    }
+    args.iter().any(|a| matches!(*a, "--help" | "-h"))
+}
+
 pub fn run(args: &[String]) -> i32 {
-    if args
-        .iter()
-        .take(2)
-        .any(|a| matches!(a.as_str(), "--help" | "-h"))
-        || args.is_empty()
-    {
+    if args.is_empty() || wants_help(args) {
         println!("{}", help_text());
         return if args.is_empty() {
             super::EXIT_USAGE
@@ -204,6 +233,8 @@ pub fn help_text() -> String {
          USAGE:\n  \
          agentory app state                               page, selected project, active session\n  \
          agentory app projects\n  \
+         agentory app focus [--project P]                 the sidebar hides the other projects\n  \
+         agentory app unfocus                             list every project again\n  \
          agentory app open PAGE [--project P]             {pages}\n  \
          agentory app session list [--project P]\n  \
          agentory app session show ID                     status, last result, question, screen\n  \
@@ -219,7 +250,10 @@ pub fn help_text() -> String {
          agentory app skill enable|disable|remove NAME [--project P]\n  \
          agentory app command list [--project P]\n  \
          agentory app command run ID|LABEL [--project P]\n  \
-         agentory app command stop SESSION_ID             sends Ctrl+C\n\n\
+         agentory app command stop SESSION_ID             sends Ctrl+C\n  \
+         agentory app memory list                         what is remembered, numbered\n  \
+         agentory app memory add TEXT                     only when the user asks\n  \
+         agentory app memory set N TEXT | rm N\n\n\
          P is a project id, name or folder; the selected project when omitted. Risky actions wait \
          for the user to confirm in the app.",
         pages = PAGES.join(", ")
@@ -245,6 +279,13 @@ mod tests {
             }
         );
         assert_eq!(
+            parse(&argv("focus --project api")).unwrap(),
+            Command::Focus {
+                project: Some("api".into())
+            }
+        );
+        assert_eq!(parse(&argv("unfocus")).unwrap(), Command::Unfocus);
+        assert_eq!(
             parse(&argv("session answer s1 2")).unwrap(),
             Command::Answer {
                 id: "s1".into(),
@@ -254,6 +295,46 @@ mod tests {
         assert!(parse(&argv("session answer s1 0")).is_err());
         assert!(parse(&argv("open nowhere")).is_err());
         assert!(parse(&argv("confirm")).is_err());
+    }
+
+    #[test]
+    fn help_is_found_anywhere_but_in_values() {
+        for help in [
+            "--help",
+            "session list --help",
+            "session list --project api -h",
+            "session prompt --help",
+            "session prompt s1 hi --help",
+        ] {
+            assert!(wants_help(&argv(help)), "{help}");
+        }
+        for not_help in [
+            "session new --prompt --help",
+            "session list --project -h",
+            "session prompt s1 --help",
+        ] {
+            assert!(!wants_help(&argv(not_help)), "{not_help}");
+        }
+    }
+
+    #[test]
+    fn memory_commands_parse() {
+        let memory = |args: &[&str]| parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(memory(&["memory", "list"]), Ok(Command::MemoryList));
+        assert_eq!(
+            memory(&["memory", "add", "api is the backend"]),
+            Ok(Command::Memory(Edit::Add("api is the backend".into())))
+        );
+        assert_eq!(
+            memory(&["memory", "set", "2", "new fact"]),
+            Ok(Command::Memory(Edit::Set(2, "new fact".into())))
+        );
+        assert_eq!(
+            memory(&["memory", "rm", "1"]),
+            Ok(Command::Memory(Edit::Remove(1)))
+        );
+        assert!(memory(&["memory", "rm", "0"]).is_err());
+        assert!(memory(&["memory", "add"]).is_err());
     }
 
     #[test]
