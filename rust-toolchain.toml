@@ -1,0 +1,4 @@
+# The one compiler for the git hooks, release builds and self-build clones. Bump deliberately.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

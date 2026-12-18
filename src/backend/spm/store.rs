@@ -2,7 +2,7 @@
 //! shared with the Node `spm` CLI.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -148,6 +148,7 @@ pub fn skill_names(dir: &Path, folder: &str) -> Vec<String> {
 pub struct ParsedSkill {
     pub name: String,
     pub description: String,
+    pub argument_hint: String,
     pub body: String,
 }
 
@@ -180,6 +181,7 @@ pub fn parse_skill(text: &str) -> ParsedSkill {
     ParsedSkill {
         name: field("name"),
         description: field("description"),
+        argument_hint: field("argument-hint"),
         body: text[body_at..].to_string(),
     }
 }
@@ -251,8 +253,8 @@ pub fn copy_skill(src: &Path, dest: &Path) -> std::io::Result<()> {
 
 // ---- spm.json ------------------------------------------------------------------------------
 
-/// `spm.json`. Keys other than `repos` and `skills` (`isolate`, anything a newer CLI adds) are
-/// kept in `rest` and written back untouched.
+/// `spm.json`. Keys other than `repos` and `skills` (`isolate`, `stopInheritance`, anything a newer
+/// CLI adds) are kept in `rest` and written back untouched.
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
     pub repos: Vec<String>,
@@ -271,6 +273,17 @@ impl Manifest {
 
     pub fn set_isolate(&mut self, on: bool) {
         self.rest.insert("isolate".into(), Value::Bool(on));
+    }
+
+    pub fn stop_inheritance(&self) -> bool {
+        self.rest
+            .get("stopInheritance")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn set_stop_inheritance(&mut self, on: bool) {
+        self.rest.insert("stopInheritance".into(), Value::Bool(on));
     }
 }
 
@@ -468,5 +481,421 @@ pub fn read_overrides(settings_file: &Path) -> BTreeMap<String, String> {
             .filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_string())))
             .collect(),
         _ => BTreeMap::new(),
+    }
+}
+
+// ---- skills inherited from parent folders ---------------------------------------------------
+
+fn parent_folders<'a>(project: &'a Path, global_dir: &Path) -> Vec<&'a Path> {
+    let Some(root) = project.ancestors().find(|d| d.join(".git").exists()) else {
+        return Vec::new();
+    };
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let mut globals = vec![real(global_dir)];
+    globals.extend(dirs::home_dir().map(|h| real(&h.join(".claude").join("skills"))));
+    project
+        .ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .filter(|d| !globals.contains(&real(&d.join(".claude").join("skills"))))
+        .collect()
+}
+
+fn parent_skills(project: &Path, global_dir: &Path) -> BTreeMap<String, (PathBuf, PathBuf)> {
+    let mut found = BTreeMap::new();
+    for parent in parent_folders(project, global_dir) {
+        let dir = parent.join(".claude").join("skills");
+        for folder in list_skills(&dir) {
+            for name in skill_names(&dir, &folder) {
+                found
+                    .entry(name)
+                    .or_insert_with(|| (parent.to_path_buf(), dir.join(&folder)));
+            }
+        }
+    }
+    found
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InheritedSkill {
+    pub name: String,
+    pub description: String,
+    pub source: PathBuf,
+    pub enabled: bool,
+    pub global_clash: bool,
+}
+
+pub fn list_inherited(
+    settings_file: &Path,
+    project: &Path,
+    global_dir: &Path,
+    local_dir: &Path,
+) -> Vec<InheritedSkill> {
+    let local = names_in(local_dir);
+    let global = names_in(global_dir);
+    let overrides = read_overrides(settings_file);
+    let mut out: Vec<InheritedSkill> = parent_skills(project, global_dir)
+        .into_iter()
+        .filter(|(name, _)| !local.contains(name))
+        .map(|(name, (source, dir))| {
+            let global_clash = global.contains(&name);
+            InheritedSkill {
+                description: fs::read_to_string(dir.join("SKILL.md"))
+                    .map(|t| parse_skill(&t).description)
+                    .unwrap_or_default(),
+                enabled: !global_clash && overrides.get(&name).map(String::as_str) != Some("off"),
+                global_clash,
+                source,
+                name,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| locale_cmp(&a.name, &b.name));
+    out
+}
+
+pub fn sync_inherited(
+    settings_file: &Path,
+    project: &Path,
+    global_dir: &Path,
+    local_dir: &Path,
+) -> Result<(), String> {
+    let local = names_in(local_dir);
+    let global = names_in(global_dir);
+    let overrides = read_overrides(settings_file);
+    for name in parent_skills(project, global_dir).into_keys() {
+        let off = !local.contains(&name);
+        let is_off = overrides.get(&name).map(String::as_str) == Some("off");
+        if off != is_off && !global.contains(&name) {
+            set_override(settings_file, &name, off)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn restore_inherited(
+    settings_file: &Path,
+    project: &Path,
+    global_dir: &Path,
+    only: Option<&str>,
+) -> Result<(), String> {
+    let global = names_in(global_dir);
+    let overrides = read_overrides(settings_file);
+    for name in parent_skills(project, global_dir).into_keys() {
+        if only.is_none_or(|n| n == name)
+            && !global.contains(&name)
+            && overrides.get(&name).map(String::as_str) == Some("off")
+        {
+            set_override(settings_file, &name, false)?;
+        }
+    }
+    Ok(())
+}
+
+const ISOLATION_TOOLS: [&str; 3] = ["Read", "Edit", "Write"];
+
+fn rule_path(path: &Path) -> String {
+    let p = path.to_string_lossy().replace('\\', "/");
+    let mut chars = p.chars();
+    match (chars.next(), chars.next()) {
+        (Some(d), Some(':')) if d.is_ascii_alphabetic() => {
+            format!("//{}{}", d.to_ascii_lowercase(), chars.as_str())
+        }
+        _ => format!("//{}", p.trim_start_matches('/')),
+    }
+}
+
+pub fn isolation_rules(project: &Path) -> (Vec<String>, Vec<String>) {
+    let outside_home = dirs::home_dir().is_some_and(|h| !project.starts_with(h));
+    let mut deny = Vec::new();
+    let mut allow = Vec::new();
+    for tool in ISOLATION_TOOLS {
+        deny.push(format!("{tool}(../**)"));
+        if outside_home {
+            deny.push(format!("{tool}(~/**)"));
+        }
+        allow.push(format!("{tool}({}/**)", rule_path(project)));
+    }
+    (deny, allow)
+}
+
+fn rule_list(permissions: &Map<String, Value>, key: &str) -> Vec<Value> {
+    match permissions.get(key) {
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn apply_isolation(settings_file: &Path, project: &Path) -> Result<(), String> {
+    let mut settings = read_settings(settings_file)?;
+    let mut permissions = match settings.get("permissions") {
+        Some(Value::Object(o)) => o.clone(),
+        _ => Map::new(),
+    };
+    let (deny, allow) = isolation_rules(project);
+    for (key, rules) in [("deny", deny), ("allow", allow)] {
+        let mut list = rule_list(&permissions, key);
+        for r in rules {
+            if !list.iter().any(|v| v.as_str() == Some(&r)) {
+                list.push(Value::String(r));
+            }
+        }
+        permissions.insert(key.into(), Value::Array(list));
+    }
+    permissions.shift_remove("additionalDirectories");
+    settings.insert("permissions".into(), Value::Object(permissions));
+    write_json(settings_file, &Value::Object(settings))
+}
+
+pub fn remove_isolation(settings_file: &Path, project: &Path) -> Result<(), String> {
+    let Ok(Some(Value::Object(mut settings))) = read_json(settings_file) else {
+        return Ok(());
+    };
+    let Some(Value::Object(permissions)) = settings.get_mut("permissions") else {
+        return Ok(());
+    };
+    let (deny, allow) = isolation_rules(project);
+    for (key, rules) in [("deny", deny), ("allow", allow)] {
+        let mut list = rule_list(permissions, key);
+        list.retain(|v| !v.as_str().is_some_and(|s| rules.iter().any(|r| r == s)));
+        if list.is_empty() {
+            permissions.shift_remove(key);
+        } else {
+            permissions.insert(key.into(), Value::Array(list));
+        }
+    }
+    if permissions.is_empty() {
+        settings.shift_remove("permissions");
+    }
+    write_json(settings_file, &Value::Object(settings))
+}
+
+pub fn read_isolation(settings_file: &Path, project: &Path) -> bool {
+    let Ok(Some(Value::Object(s))) = read_json(settings_file) else {
+        return false;
+    };
+    let Some(Value::Object(permissions)) = s.get("permissions") else {
+        return false;
+    };
+    let list = rule_list(permissions, "deny");
+    isolation_rules(project)
+        .0
+        .iter()
+        .all(|r| list.iter().any(|v| v.as_str() == Some(r)))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalSkill {
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    list_skills(dir)
+        .iter()
+        .flat_map(|folder| skill_names(dir, folder))
+        .collect()
+}
+
+pub fn shadowed_globals(global_dir: &Path, local_dir: &Path) -> BTreeSet<String> {
+    let local = names_in(local_dir);
+    names_in(global_dir)
+        .into_iter()
+        .filter(|n| local.contains(n))
+        .collect()
+}
+
+pub fn list_globals(settings_file: &Path, global_dir: &Path, local_dir: &Path) -> Vec<GlobalSkill> {
+    let shadowed = names_in(local_dir);
+    let overrides = read_overrides(settings_file);
+    let mut out: Vec<GlobalSkill> = Vec::new();
+    for folder in list_skills(global_dir) {
+        let description = fs::read_to_string(global_dir.join(&folder).join("SKILL.md"))
+            .map(|t| parse_skill(&t).description)
+            .unwrap_or_default();
+        for name in skill_names(global_dir, &folder) {
+            if shadowed.contains(&name) || out.iter().any(|g| g.name == name) {
+                continue;
+            }
+            let enabled = overrides.get(&name).map(String::as_str) != Some("off");
+            out.push(GlobalSkill {
+                name,
+                description: description.clone(),
+                enabled,
+            });
+        }
+    }
+    out
+}
+
+pub fn set_override(settings_file: &Path, name: &str, off: bool) -> Result<(), String> {
+    let mut settings = read_settings(settings_file)?;
+    let mut overrides = match settings.get("skillOverrides") {
+        Some(Value::Object(o)) => o.clone(),
+        _ => Map::new(),
+    };
+    if off {
+        overrides.insert(name.to_string(), Value::String("off".into()));
+    } else if overrides.get(name).and_then(Value::as_str) == Some("off") {
+        overrides.shift_remove(name);
+    }
+    if overrides.is_empty() {
+        settings.shift_remove("skillOverrides");
+    } else {
+        settings.insert("skillOverrides".into(), Value::Object(overrides));
+    }
+    write_json(settings_file, &Value::Object(settings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("agentory-store-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn skill(dir: &Path, name: &str) {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        fs::write(
+            dir.join(name).join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: about {name}\n---\nbody\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn set_override_preserves_other_keys_and_values() {
+        let d = tmp("set");
+        let f = d.join("settings.json");
+        fs::write(
+            &f,
+            r#"{"theme":"x","skillOverrides":{"keep":"name-only","a":"off"}}"#,
+        )
+        .unwrap();
+        set_override(&f, "b", true).unwrap();
+        let o = read_overrides(&f);
+        assert_eq!(o.get("b").map(String::as_str), Some("off"));
+        assert_eq!(o.get("keep").map(String::as_str), Some("name-only"));
+        set_override(&f, "a", false).unwrap();
+        set_override(&f, "keep", false).unwrap();
+        let o = read_overrides(&f);
+        assert!(!o.contains_key("a"));
+        assert_eq!(o.get("keep").map(String::as_str), Some("name-only"));
+        let v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["theme"], "x");
+    }
+
+    #[test]
+    fn set_override_removes_empty_overrides() {
+        let d = tmp("empty");
+        let f = d.join("settings.json");
+        set_override(&f, "a", true).unwrap();
+        set_override(&f, "a", false).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        assert!(v.get("skillOverrides").is_none());
+    }
+
+    #[test]
+    fn list_globals_hides_shadowed_and_reports_state() {
+        let d = tmp("globals");
+        let (g, l) = (d.join("g"), d.join("l"));
+        skill(&g, "one");
+        skill(&g, "two");
+        skill(&l, "two");
+        let f = d.join("settings.json");
+        fs::write(&f, r#"{"skillOverrides":{"one":"off"}}"#).unwrap();
+        let list = list_globals(&f, &g, &l);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "one");
+        assert!(!list[0].enabled);
+        assert_eq!(list[0].description, "about one");
+    }
+
+    #[test]
+    fn shadowed_globals_lists_names_in_both_folders() {
+        let d = tmp("shadowed");
+        let (g, l) = (d.join("g"), d.join("l"));
+        skill(&g, "one");
+        skill(&g, "two");
+        skill(&l, "two");
+        skill(&l, "three");
+        let s = shadowed_globals(&g, &l);
+        assert_eq!(s.into_iter().collect::<Vec<_>>(), vec!["two".to_string()]);
+    }
+
+    #[test]
+    fn inherited_skills_come_from_parents_up_to_the_git_root() {
+        let d = tmp("inherited");
+        let repo = d.join("repo");
+        let project = repo.join("mid").join("app");
+        let (g, l) = (d.join("g"), project.join(".claude").join("skills"));
+        skill(&d.join(".claude/skills"), "above-root");
+        skill(&repo.join(".claude/skills"), "far");
+        skill(&repo.join(".claude/skills"), "dup");
+        skill(&repo.join(".claude/skills"), "shared");
+        skill(&repo.join("mid/.claude/skills"), "dup");
+        skill(&repo.join("mid/.claude/skills"), "own");
+        skill(&l, "own");
+        skill(&g, "shared");
+        let f = project.join(".claude").join("settings.json");
+        assert!(list_inherited(&f, &project, &g, &l).is_empty(), "no repo");
+
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        assert!(list_inherited(&f, &repo, &g, &l).is_empty(), "at the root");
+        let list = list_inherited(&f, &project, &g, &l);
+        let names: Vec<_> = list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["dup", "far", "shared"]);
+        assert_eq!(list[0].source, repo.join("mid"));
+        assert!(list[1].enabled && !list[1].global_clash);
+        assert!(!list[2].enabled && list[2].global_clash);
+
+        set_override(&f, "own", true).unwrap();
+        sync_inherited(&f, &project, &g, &l).unwrap();
+        let o = read_overrides(&f);
+        assert_eq!(o.keys().collect::<Vec<_>>(), ["dup", "far"]);
+
+        set_override(&f, "shared", true).unwrap();
+        restore_inherited(&f, &project, &g, Some("far")).unwrap();
+        assert_eq!(
+            read_overrides(&f).keys().collect::<Vec<_>>(),
+            ["dup", "shared"]
+        );
+        restore_inherited(&f, &project, &g, None).unwrap();
+        assert_eq!(read_overrides(&f).keys().collect::<Vec<_>>(), ["shared"]);
+    }
+
+    #[test]
+    fn isolation_round_trip_keeps_user_rules() {
+        let d = tmp("iso");
+        let f = d.join("settings.json");
+        fs::write(
+            &f,
+            r#"{"model":"x","permissions":{"deny":["Bash(rm:*)"],"additionalDirectories":["/z"]}}"#,
+        )
+        .unwrap();
+        let project = d.join("proj");
+        assert!(!read_isolation(&f, &project));
+        apply_isolation(&f, &project).unwrap();
+        apply_isolation(&f, &project).unwrap();
+        assert!(read_isolation(&f, &project));
+        let v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        assert!(v["permissions"].get("additionalDirectories").is_none());
+        assert_eq!(v["model"], "x");
+        remove_isolation(&f, &project).unwrap();
+        assert!(!read_isolation(&f, &project));
+        let v: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["permissions"]["deny"], serde_json::json!(["Bash(rm:*)"]));
+        assert!(v["permissions"].get("allow").is_none());
+    }
+
+    #[test]
+    fn rule_path_forms() {
+        assert_eq!(rule_path(Path::new("C:\\Users\\a")), "//c/Users/a");
+        assert_eq!(rule_path(Path::new("/home/a")), "//home/a");
     }
 }

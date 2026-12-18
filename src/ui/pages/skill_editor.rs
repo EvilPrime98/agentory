@@ -11,7 +11,7 @@ use crate::i18n::{t, t_args};
 use crate::route::GoBack;
 use crate::state::Stores;
 use crate::ui::components::button::small_button;
-use crate::ui::components::markdown::markdown;
+use crate::ui::components::preview::preview_pane;
 use crate::ui::components::smooth_scroll::SmoothScroll;
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
 use crate::ui::theme;
@@ -26,6 +26,8 @@ pub struct SkillEditorPage {
     saved: String,
     /// The I/O error from reading `SKILL.md` (shown translated at render time); the editor stays read-only-empty and saving is disabled.
     load_error: Option<SharedString>,
+    /// Split view (editor + preview) when true; preview-only by default. Not persisted.
+    show_editor: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -39,19 +41,21 @@ impl SkillEditorPage {
             .join("skills")
             .join(&name)
             .join("SKILL.md");
-        let (saved, load_error) = match std::fs::read_to_string(&path) {
+        let (loaded, load_error) = match std::fs::read_to_string(&path) {
             Ok(text) => (text, None),
             Err(e) => (String::new(), Some(e.to_string().into())),
         };
         let area = cx.new(|cx| {
             let mut a = TextArea::new(cx);
-            a.set_value(&saved, cx);
+            a.set_value(&loaded, cx);
             a
         });
+        let saved = area.read(cx).value();
         let subs = vec![
             cx.subscribe(&area, |this, _, ev: &TextAreaEvent, cx| match ev {
                 TextAreaEvent::Changed => cx.notify(),
                 TextAreaEvent::Save => this.save(cx),
+                TextAreaEvent::Submit => {}
             }),
         ];
         Self {
@@ -61,6 +65,7 @@ impl SkillEditorPage {
             preview_scroll: SmoothScroll::new(),
             saved,
             load_error,
+            show_editor: false,
             _subs: subs,
         }
     }
@@ -96,14 +101,6 @@ impl Render for SkillEditorPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dirty = self.is_dirty(cx);
         let text = self.area.read(cx).value();
-        let preview = if text.trim().is_empty() {
-            div()
-                .text_size(px(12.0))
-                .text_color(theme::text_muted())
-                .child(t("skill_editor.nothing_to_preview"))
-        } else {
-            markdown(&text)
-        };
         div()
             .flex()
             .flex_col()
@@ -158,6 +155,18 @@ impl Render for SkillEditorPage {
                                 cx.listener(|_, _, _, cx| cx.emit(GoBack)),
                             ))
                             .child(small_button(
+                                "skill-editor-toggle",
+                                if self.show_editor {
+                                    t("skill_editor.hide_editor")
+                                } else {
+                                    t("skill_editor.edit")
+                                },
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_editor = !this.show_editor;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(small_button(
                                 "skill-editor-save",
                                 t("common.save"),
                                 cx.listener(|this, _, _, cx| this.save(cx)),
@@ -187,41 +196,26 @@ impl Render for SkillEditorPage {
                     .flex_1()
                     .min_h_0()
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(theme::border_subtle())
-                            .bg(theme::bg_app())
-                            .child(self.area.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(theme::border_subtle())
-                            .bg(theme::bg_app())
-                            .child(
-                                self.preview_scroll.attach(
-                                    div()
-                                        .id("skill-editor-preview")
-                                        .flex()
-                                        .flex_col()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .p(px(16.0))
-                                        .child(preview),
-                                    window,
-                                ),
-                            ),
-                    ),
+                    .when(self.show_editor, |s| {
+                        s.child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(theme::border_subtle())
+                                .bg(theme::bg_app())
+                                .child(self.area.clone()),
+                        )
+                    })
+                    .child(preview_pane(
+                        "skill-editor-preview",
+                        &text,
+                        t("skill_editor.nothing_to_preview").into(),
+                        &self.preview_scroll,
+                        window,
+                    )),
             )
     }
 }

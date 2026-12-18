@@ -10,12 +10,13 @@
 //! The work is blocking (filesystem, `git`, HTTP), so every public function runs on the blocking
 //! pool.
 
-mod doctor;
+pub(crate) mod doctor;
 mod market;
 mod repo;
 mod review;
-mod store;
+pub mod store;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -24,6 +25,7 @@ use crate::model::{DoctorReport, SpmManifest};
 pub use market::{Hit, parse_ref as parse_market_ref};
 use repo::{Candidate, Pool, entry_spec, load_pool, pick_candidate, repo_key, repo_specs};
 pub use review::Review;
+pub use store::{GlobalSkill, InheritedSkill};
 use store::{Manifest, State};
 
 /// What is on disk for a project.
@@ -33,6 +35,10 @@ pub struct Snapshot {
     pub manifest: Option<SpmManifest>,
     /// Folder names under `.claude/skills`.
     pub installed: Vec<String>,
+    pub globals: Vec<GlobalSkill>,
+    pub shadowed: BTreeSet<String>,
+    pub inherited: Vec<InheritedSkill>,
+    pub hints: BTreeMap<String, String>,
 }
 
 pub fn read_snapshot(project: &Path) -> Snapshot {
@@ -48,10 +54,68 @@ pub fn read_snapshot(project: &Path) -> Snapshot {
         })
         .unwrap_or_default();
     installed.sort();
+    let p = Paths::of(project);
+    let globals = store::list_globals(&p.settings, &global_skills_dir(), &p.skills);
+    let shadowed = store::shadowed_globals(&global_skills_dir(), &p.skills);
+    let inherited = store::list_inherited(&p.settings, project, &global_skills_dir(), &p.skills);
+    let hints = installed
+        .iter()
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(p.skills.join(name).join("SKILL.md")).ok()?;
+            let hint = store::parse_skill(&text).argument_hint;
+            (!hint.is_empty()).then(|| (name.clone(), hint))
+        })
+        .collect();
     Snapshot {
         manifest,
         installed,
+        globals,
+        shadowed,
+        inherited,
+        hints,
     }
+}
+
+pub async fn set_skill_enabled(
+    project: &Path,
+    name: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    let (project, name) = (project.to_path_buf(), name.to_string());
+    blocking(move || {
+        let p = Paths::of(&project);
+        store::set_override(&p.settings, &name, !enabled)?;
+        if store::read_manifest(&p.manifest)?.stop_inheritance() {
+            sync_inherited(&p)?;
+        }
+        Ok(name)
+    })
+    .await
+}
+
+pub async fn set_stop_inheritance(project: &Path, stop: bool) -> Result<String, String> {
+    let project = project.to_path_buf();
+    blocking(move || {
+        let p = Paths::of(&project);
+        let mut cfg = load(&p)?;
+        cfg.manifest.set_stop_inheritance(stop);
+        save(&p, &cfg)?;
+        if !stop {
+            store::restore_inherited(&p.settings, &p.project, &global_skills_dir(), None)?;
+        }
+        Ok(String::new())
+    })
+    .await
+}
+
+pub async fn use_global(project: &Path, skill: &str) -> Result<String, String> {
+    let msg = uninstall(project, skill).await?;
+    let (project, skill) = (project.to_path_buf(), skill.to_string());
+    blocking(move || {
+        store::set_override(&Paths::of(&project).settings, &skill, false)?;
+        Ok(msg)
+    })
+    .await
 }
 
 /// The folder of global skills that isolation hides: `SPM_GLOBAL_DIR` or `~/.claude/skills`.
@@ -73,6 +137,7 @@ async fn blocking<T: Send + 'static>(
 // ---- project state ------------------------------------------------------------------------
 
 struct Paths {
+    project: PathBuf,
     skills: PathBuf,
     manifest: PathBuf,
     state: PathBuf,
@@ -83,6 +148,7 @@ impl Paths {
     fn of(project: &Path) -> Self {
         let claude = project.join(".claude");
         Self {
+            project: project.to_path_buf(),
             skills: claude.join("skills"),
             manifest: project.join("spm.json"),
             state: claude.join(".spm-state.json"),
@@ -109,7 +175,18 @@ fn save(p: &Paths, cfg: &Config) -> Result<(), String> {
     if cfg.manifest.isolate() {
         store::sync_overrides(&p.settings, &global_skills_dir(), &p.skills)?;
     }
+    if cfg.manifest.stop_inheritance() {
+        sync_inherited(p)?;
+    }
     Ok(())
+}
+
+fn sync_inherited(p: &Paths) -> Result<(), String> {
+    store::sync_inherited(&p.settings, &p.project, &global_skills_dir(), &p.skills)
+}
+
+fn enable_project_copy(p: &Paths, name: &str) -> Result<(), String> {
+    store::restore_inherited(&p.settings, &p.project, &global_skills_dir(), Some(name))
 }
 
 fn io(e: std::io::Error) -> String {
@@ -308,6 +385,7 @@ fn install_sync(project: &Path, names: &[String]) -> Result<String, String> {
         let hash = store::hash_dir(&dest).map_err(io)?;
         cfg.state
             .insert(name.clone(), store::state_entry(&hash, &found.sha));
+        enable_project_copy(&p, name)?;
         log.push(format!("✓ {name}"));
     }
     save(&p, &cfg)?;
@@ -438,6 +516,15 @@ pub async fn prepare_install(
     .await
 }
 
+pub async fn prepare_install_from_hit(
+    project: &Path,
+    hit: Hit,
+    global: bool,
+) -> Result<Prepared, String> {
+    let project = project.to_path_buf();
+    blocking(move || prepare_install_hit(&project, &hit, market::SKILLSMP, global)).await
+}
+
 fn prepare_install_hit(
     project: &Path,
     hit: &Hit,
@@ -512,6 +599,38 @@ pub async fn prepare_update_latest(project: &Path, skill: &str) -> Result<Prepar
     .await
 }
 
+pub async fn outdated_skills(project: &Path) -> Result<Vec<String>, String> {
+    let project = project.to_path_buf();
+    blocking(move || {
+        let cfg = load(&Paths::of(&project))?;
+        let mut heads: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (name, entry) in &cfg.manifest.skills {
+            let Value::Object(o) = entry else { continue };
+            let (Some(repo), Some(pinned)) = (
+                o.get("repo").and_then(Value::as_str),
+                o.get("ref").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let head = heads.entry(repo.to_string()).or_insert_with(|| {
+                repo::remote_head(repo)
+                    .inspect_err(|e| tracing::warn!("update check for {repo} failed: {e}"))
+                    .ok()
+                    .flatten()
+            });
+            if head
+                .as_deref()
+                .is_some_and(|h| !h.eq_ignore_ascii_case(pinned))
+            {
+                out.push(name.clone());
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
 /// Second phase: copy a reviewed skill. A global install records nothing; a project install pins
 /// the manifest entry to the reviewed commit.
 pub async fn confirm(project: &Path, review: Review) -> Result<String, String> {
@@ -536,6 +655,9 @@ pub async fn confirm(project: &Path, review: Review) -> Result<String, String> {
             && Some(store::hash_dir(&dest).map_err(io)?) != store::state_hash(&cfg.state, name);
         std::fs::create_dir_all(&p.skills).map_err(io)?;
         store::copy_skill(&review.src, &dest).map_err(io)?;
+        if review.from.is_none() {
+            enable_project_copy(&p, name)?;
+        }
         match cfg.manifest.skills.get_mut(name) {
             Some(Value::Object(o)) if review.from.is_some() => {
                 o.insert("ref".into(), Value::String(review.sha.clone()));
@@ -564,6 +686,7 @@ pub struct AvailableSkill {
     pub name: String,
     /// Empty when the pool has no usable description.
     pub description: String,
+    pub repo: String,
 }
 
 /// Every skill in the repo pool with its full description, by name.
@@ -588,6 +711,7 @@ fn available_rows(pool: &Pool) -> Vec<AvailableSkill> {
             description: std::fs::read_to_string(c.src.join("SKILL.md"))
                 .map(|t| store::parse_skill(&t).description)
                 .unwrap_or_default(),
+            repo: c.repo.clone(),
         })
         .collect()
 }
@@ -616,60 +740,72 @@ pub async fn uninstall(project: &Path, skill: &str) -> Result<String, String> {
 /// pinned commit.
 pub async fn update(project: &Path) -> Result<String, String> {
     let project = project.to_path_buf();
-    blocking(move || {
-        let p = Paths::of(&project);
-        let mut cfg = load(&p)?;
-        let targets: Vec<String> = cfg.manifest.skills.keys().cloned().collect();
-        if targets.is_empty() {
-            return Ok("No skills installed in this project.".into());
+    blocking(move || update_sync(&project, None)).await
+}
+
+pub async fn update_one(project: &Path, skill: &str) -> Result<String, String> {
+    let (project, skill) = (project.to_path_buf(), skill.to_string());
+    blocking(move || update_sync(&project, Some(&skill))).await
+}
+
+fn update_sync(project: &Path, only: Option<&str>) -> Result<String, String> {
+    let p = Paths::of(project);
+    let mut cfg = load(&p)?;
+    let targets: Vec<String> = match only {
+        Some(name) if !cfg.manifest.skills.contains_key(name) => {
+            return Err(format!("✗ {name}: not installed"));
         }
-        let pool = load_pool(&repos_for(&cfg.manifest, &targets)?)?;
-        let (mut log, mut failed) = (Vec::new(), Vec::new());
-        for name in &targets {
-            let dest = p.skills.join(name);
-            let wanted = pinned_repo(&cfg.manifest, name);
-            let Some(found) = pick_candidate(pool.get(name), wanted.as_deref()) else {
-                failed.push(match wanted {
-                    Some(w) => format!("✗ {name}: no longer in the repo ({w})"),
-                    None => format!("✗ {name}: no longer in the repo pool"),
-                });
-                continue;
-            };
-            let market = is_market(cfg.manifest.skills.get(name));
-            if !spm_repo_set() && !market {
-                cfg.manifest
-                    .skills
-                    .insert(name.clone(), Value::String(found.repo.clone()));
-            }
-            let repo_hash = store::hash_dir(&found.src).map_err(io)?;
-            let local_hash = dest
-                .exists()
-                .then(|| store::hash_dir(&dest))
-                .transpose()
-                .map_err(io)?;
-            if local_hash.as_deref() == Some(repo_hash.as_str()) {
-                cfg.state
-                    .insert(name.clone(), store::state_entry(&repo_hash, &found.sha));
-                log.push(format!("• {name}: up to date"));
-                continue;
-            }
-            let edited = local_hash.is_some() && local_hash != store::state_hash(&cfg.state, name);
-            store::copy_skill(&found.src, &dest).map_err(io)?;
+        Some(name) => vec![name.to_string()],
+        None => cfg.manifest.skills.keys().cloned().collect(),
+    };
+    if targets.is_empty() {
+        return Ok("No skills installed in this project.".into());
+    }
+    let pool = load_pool(&repos_for(&cfg.manifest, &targets)?)?;
+    let (mut log, mut failed) = (Vec::new(), Vec::new());
+    for name in &targets {
+        let dest = p.skills.join(name);
+        let wanted = pinned_repo(&cfg.manifest, name);
+        let Some(found) = pick_candidate(pool.get(name), wanted.as_deref()) else {
+            failed.push(match wanted {
+                Some(w) => format!("✗ {name}: no longer in the repo ({w})"),
+                None => format!("✗ {name}: no longer in the repo pool"),
+            });
+            continue;
+        };
+        let market = is_market(cfg.manifest.skills.get(name));
+        if !spm_repo_set() && !market {
+            cfg.manifest
+                .skills
+                .insert(name.clone(), Value::String(found.repo.clone()));
+        }
+        let repo_hash = store::hash_dir(&found.src).map_err(io)?;
+        let local_hash = dest
+            .exists()
+            .then(|| store::hash_dir(&dest))
+            .transpose()
+            .map_err(io)?;
+        if local_hash.as_deref() == Some(repo_hash.as_str()) {
             cfg.state
                 .insert(name.clone(), store::state_entry(&repo_hash, &found.sha));
-            log.push(format!(
-                "✓ {name}: updated{}",
-                if edited {
-                    " (local edits overwritten)"
-                } else {
-                    ""
-                }
-            ));
+            log.push(format!("• {name}: up to date"));
+            continue;
         }
-        save(&p, &cfg)?;
-        finish(log, failed)
-    })
-    .await
+        let edited = local_hash.is_some() && local_hash != store::state_hash(&cfg.state, name);
+        store::copy_skill(&found.src, &dest).map_err(io)?;
+        cfg.state
+            .insert(name.clone(), store::state_entry(&repo_hash, &found.sha));
+        log.push(format!(
+            "✓ {name}: updated{}",
+            if edited {
+                " (local edits overwritten)"
+            } else {
+                ""
+            }
+        ));
+    }
+    save(&p, &cfg)?;
+    finish(log, failed)
 }
 
 pub async fn repo_add(project: &Path, repo: &str) -> Result<String, String> {
@@ -758,6 +894,29 @@ mod tests {
         let s = read_snapshot(Path::new("Z:/definitely/not/here"));
         assert!(s.manifest.is_none());
         assert!(s.installed.is_empty());
+    }
+
+    #[test]
+    fn stop_inheritance_round_trip() {
+        let root = scratch("inherit");
+        let project = root.join("app");
+        let parent = root.join(".claude/skills/agentory-test-parent");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(parent.join("SKILL.md"), "body").unwrap();
+        let enabled = || read_snapshot(&project).inherited[0].enabled;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            fs::write(project.join("spm.json"), "{}").unwrap();
+            assert!(enabled());
+            set_stop_inheritance(&project, true).await.unwrap();
+            assert!(!enabled());
+            assert!(read_snapshot(&project).manifest.unwrap().stop_inheritance);
+            set_stop_inheritance(&project, false).await.unwrap();
+            assert!(enabled());
+        });
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Both tests below point the process-wide env vars at their own folders.
@@ -954,6 +1113,19 @@ mod tests {
                     .unwrap()
                     .contains("alpha: up to date")
             );
+
+            install(&project, &["beta".into()]).await.unwrap();
+            for name in ["alpha", "beta"] {
+                let extra = project.join(".claude/skills").join(name).join("extra.txt");
+                fs::write(extra, "mine").unwrap();
+            }
+            let out = update_one(&project, "alpha").await.unwrap();
+            assert_eq!(out, "✓ alpha: updated (local edits overwritten)");
+            assert!(!project.join(".claude/skills/alpha/extra.txt").exists());
+            assert!(project.join(".claude/skills/beta/extra.txt").is_file());
+            let err = update_one(&project, "missing").await.unwrap_err();
+            assert!(err.contains("not installed"), "{err}");
+            uninstall(&project, "beta").await.unwrap();
 
             // Reinstalling from spm.json recreates a deleted folder.
             fs::remove_dir_all(project.join(".claude/skills/alpha")).unwrap();

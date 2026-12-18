@@ -4,6 +4,28 @@ A desktop app that hosts agent CLI sessions in terminals. Developers can also ha
 
 ## Language
 
+### Voice orchestrator
+
+**Orchestrator**:
+The agent session that drives the app on the developer's behalf from spoken instructions.
+_Avoid_: Assistant, voice bot
+
+**Voice card**:
+The floating surface through which the developer talks to the Orchestrator.
+_Avoid_: Voice panel, chat, sidebar
+
+**Exchange**:
+One thing the developer said, with the actions, reply and problems that followed it.
+_Avoid_: Turn, message
+
+**Notice**:
+An alert that a session needs the developer's attention.
+_Avoid_: Notification, warning
+
+**Confirmation**:
+A risky action the Orchestrator has proposed, waiting for the developer's click or spoken yes.
+_Avoid_: Approval, permission prompt
+
 ### Self-building
 
 **Self-build**:

@@ -26,6 +26,9 @@ pub trait Pty: Send {
     fn has_exited(&mut self) -> bool;
     /// Does the child have running child processes of its own (a shell running a command)?
     fn has_children(&self) -> bool;
+    /// Like `has_children`, but not counting the processes a shell's launcher always keeps: Git
+    /// Bash and WSL never have no children.
+    fn runs_program(&self) -> bool;
 }
 
 pub struct Spawned {
@@ -74,6 +77,47 @@ impl Pty for PortablePty {
         system.refresh_processes(ProcessesToUpdate::All);
         system.processes().values().any(|p| p.parent() == Some(pid))
     }
+
+    fn runs_program(&self) -> bool {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+        let Some(pid) = self.child.process_id() else {
+            return false;
+        };
+        let mut system = System::new_with_specifics(
+            RefreshKind::new().with_processes(ProcessRefreshKind::new()),
+        );
+        system.refresh_processes(ProcessesToUpdate::All);
+        let pid = sysinfo::Pid::from_u32(pid);
+        let Some(shell) = system.process(pid).map(|p| p.name()) else {
+            return false;
+        };
+        let mut launched = vec![pid];
+        while let Some(parent) = launched.pop() {
+            for (child, p) in system.processes() {
+                if p.parent() != Some(parent) {
+                    continue;
+                }
+                if p.name() == shell {
+                    launched.push(*child);
+                } else if !["conhost.exe", "wslhost.exe"]
+                    .iter()
+                    .any(|helper| p.name().eq_ignore_ascii_case(helper))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+pub fn forwards_fullscreen_modes() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    sysinfo::System::kernel_version()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .is_none_or(|build| build >= 22000)
 }
 
 pub fn spawn(spec: SpawnSpec) -> Result<Spawned> {
@@ -99,6 +143,9 @@ pub fn spawn(spec: SpawnSpec) -> Result<Spawned> {
     cmd.cwd(&spec.cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // Only the orchestrator gets these, through `spec.env`; never inherit them.
+    cmd.env_remove(crate::control::ADDR_ENV);
+    cmd.env_remove(crate::control::KEY_ENV);
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }

@@ -250,6 +250,20 @@ fn clone_at(repo: &RepoSpec, dir: &Path) -> Result<(), String> {
     })
 }
 
+pub fn remote_head(spec: &str) -> Result<Option<String>, String> {
+    let repo = parse_repo(spec)?;
+    if is_sha(repo.r#ref.as_deref()) {
+        return Ok(None);
+    }
+    let want = repo.r#ref.as_deref().unwrap_or("HEAD");
+    let out = git(&["ls-remote", "--", &repo.url, want], None)?;
+    Ok(out
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .map(str::to_lowercase))
+}
+
 /// `spec` pinned to `sha`, replacing any `#ref`.
 pub fn pin_spec(spec: &str, sha: &str) -> String {
     let base = spec.rfind('#').map_or(spec, |i| &spec[..i]);
@@ -314,12 +328,12 @@ pub struct Candidate {
 /// Skill name to where it is found, in repo order.
 pub type Pool = BTreeMap<String, Vec<Candidate>>;
 
-/// One fetched repo: its skills as `(name, path)` and the checkout's identifier.
-type RepoIndex = Result<(Vec<(String, PathBuf)>, String), String>;
+/// The skills of one repo (name and folder) and the fetched commit.
+type Indexed = Result<(Vec<(String, PathBuf)>, String), String>;
 
 /// Fetch every repo (in parallel) and index their skills by name.
 pub fn load_pool(specs: &[String]) -> Result<Pool, String> {
-    let indexed: Vec<RepoIndex> = std::thread::scope(|s| {
+    let indexed: Vec<Indexed> = std::thread::scope(|s| {
         let handles: Vec<_> = specs
             .iter()
             .map(|spec| {

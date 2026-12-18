@@ -1,0 +1,135 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+struct Env {
+    config: PathBuf,
+    project: PathBuf,
+}
+
+fn setup(name: &str) -> Env {
+    let base = std::env::temp_dir().join(format!("agentory-project-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (config, project) = (base.join("config"), base.join("project"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let saved = json!([{ "id": "p1", "name": "project", "path": project }]);
+    std::fs::write(config.join("projects.json"), saved.to_string()).unwrap();
+    Env { config, project }
+}
+
+fn run(env: &Env, dir: &Path, area: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_agentory"))
+        .arg(area)
+        .args(args)
+        .current_dir(dir)
+        .env("AGENTORY_CONFIG_DIR", &env.config)
+        .output()
+        .unwrap()
+}
+
+fn project(env: &Env, args: &[&str]) -> Output {
+    run(env, &env.project, "project", args)
+}
+
+fn json_out(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "stdout was not JSON: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+fn error(out: &Output) -> Value {
+    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+    v["error"].clone()
+}
+
+fn stored(env: &Env) -> Value {
+    let text = std::fs::read_to_string(env.config.join("projects.json")).unwrap();
+    serde_json::from_str::<Value>(&text).unwrap()[0].clone()
+}
+
+#[test]
+fn name_is_read_set_and_cleared() {
+    let env = setup("name");
+
+    let out = project(&env, &["name"]);
+    assert!(out.status.success());
+    assert_eq!(
+        json_out(&out),
+        json!({ "name": "project", "folderName": "project" })
+    );
+
+    let out = project(&env, &["name", "  My\nAPI "]);
+    assert!(out.status.success());
+    assert_eq!(json_out(&out)["name"], "My API");
+    assert_eq!(stored(&env)["customName"], "My API");
+    assert_eq!(stored(&env)["name"], "project");
+    assert_eq!(json_out(&project(&env, &["name"]))["name"], "My API");
+
+    let out = project(&env, &["name", "--clear"]);
+    assert!(out.status.success());
+    assert_eq!(json_out(&out)["name"], "project");
+    assert!(stored(&env).get("customName").is_none());
+
+    for reset in ["  ", "project"] {
+        project(&env, &["name", "x"]);
+        let out = project(&env, &["name", reset]);
+        assert_eq!(json_out(&out)["name"], "project", "{reset:?}");
+        assert!(stored(&env).get("customName").is_none(), "{reset:?}");
+    }
+}
+
+#[test]
+fn project_is_found_from_a_subdirectory_or_the_flag() {
+    let env = setup("lookup");
+    let out = run(
+        &env,
+        &env.project.join("src"),
+        "project",
+        &["name", "From src"],
+    );
+    assert!(out.status.success());
+
+    let flag = env.project.to_str().unwrap();
+    let out = run(&env, &env.config, "project", &["name", "--project", flag]);
+    assert_eq!(json_out(&out)["name"], "From src");
+
+    let out = run(&env, &env.config, "project", &["name", "x"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(error(&out)["code"], "not_registered");
+}
+
+#[test]
+fn other_writes_keep_the_custom_name() {
+    let env = setup("keep");
+    project(&env, &["name", "My API"]);
+    let out = run(
+        &env,
+        &env.project,
+        "commands",
+        &["add", "Build", "--command", "make"],
+    );
+    assert!(out.status.success());
+    assert_eq!(stored(&env)["customName"], "My API");
+}
+
+#[test]
+fn bad_usage_changes_nothing() {
+    let env = setup("usage");
+    for args in [
+        &["rename"][..],
+        &["name", "a", "b"],
+        &["name", "a", "--clear"],
+        &["name", "--bogus"],
+    ] {
+        let out = project(&env, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(error(&out)["code"], "usage", "{args:?}");
+    }
+    assert!(stored(&env).get("customName").is_none());
+}

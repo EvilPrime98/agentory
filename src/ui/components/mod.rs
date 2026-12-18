@@ -1,6 +1,24 @@
 pub mod button;
 pub mod checkbox;
+pub mod context_menu;
+pub mod dropdown;
+pub mod fold;
 pub mod markdown;
+pub mod preview;
+pub mod scrollbar;
+pub mod segmented;
+pub mod selectable;
 pub mod smooth_scroll;
+pub mod spinner;
 pub mod text_area;
 pub mod text_input;
+pub mod tooltip;
+
+pub fn is_altgr(ks: &gpui::Keystroke) -> bool {
+    ks.modifiers.control
+        && ks.modifiers.alt
+        && ks
+            .key_char
+            .as_deref()
+            .is_some_and(|c| c != ks.key && !c.is_empty() && !c.chars().any(char::is_control))
+}

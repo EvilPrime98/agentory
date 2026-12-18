@@ -31,6 +31,16 @@ use crate::ui::theme;
 const SCROLLBACK_LINES: usize = 5000;
 /// How long the size must stay stable before the grid and the pty are resized.
 const RESIZE_SETTLE: Duration = Duration::from_millis(40);
+const RESYNC_DELAYS: [Duration; 4] = [
+    Duration::from_millis(300),
+    Duration::from_millis(700),
+    Duration::from_millis(1500),
+    Duration::from_millis(3000),
+];
+
+fn is_answer(bytes: &[u8]) -> bool {
+    matches!(bytes, b"\r" | b"\x1b" | b"\x1b[Z" | [b'1'..=b'9'])
+}
 
 /// Emitted once when the child process is gone.
 pub struct TerminalExited;
@@ -117,6 +127,9 @@ pub struct Terminal {
     resize_timer: Option<Task<()>>,
     /// The next layout applies at once: before the first one and after a font size change.
     apply_next_size: bool,
+    resync_pending: bool,
+    wheel_as_pages: bool,
+    resync_timer: Option<Task<()>>,
     wheel_remainder: f32,
     /// Top-left of the cell grid in window coordinates, from the last layout.
     origin: Point<Pixels>,
@@ -132,7 +145,10 @@ pub struct Terminal {
     thumb: (f32, f32),
     track_h: f32,
     pub exited: bool,
+    pub key_input_count: u64,
+    answers: u64,
     title: String,
+    link: Option<LinkHit>,
     focus: FocusHandle,
 }
 
@@ -218,6 +234,74 @@ fn read_line(p: &mut vt100::Parser, scrolled: u64, line: u64) -> Option<LineText
     let wrapped = screen.row_wrapped(row);
     p.set_scrollback(view);
     Some(LineText { cells, wrapped })
+}
+
+fn recent_text(p: &mut vt100::Parser, max: usize) -> String {
+    let history = history_len(p) as u64;
+    let end = history + u64::from(p.screen().size().0);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for i in end.saturating_sub(max as u64)..end {
+        let Some(row) = read_line(p, history, i) else {
+            continue;
+        };
+        line.extend(row.cells);
+        if !row.wrapped {
+            lines.push(line.trim_end().to_string());
+            line.clear();
+        }
+    }
+    lines.push(line.trim_end().to_string());
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+#[derive(Clone, PartialEq)]
+struct LinkHit {
+    url: String,
+    first: u64,
+    from: usize,
+    to: usize,
+    cols: usize,
+}
+
+impl LinkHit {
+    fn row_range(&self, line: u64) -> Option<(u16, u16)> {
+        let base = usize::try_from(line.checked_sub(self.first)?).ok()? * self.cols;
+        let (lo, hi) = (self.from.max(base), self.to.min(base + self.cols));
+        (lo < hi).then(|| ((lo - base) as u16, (hi - 1 - base) as u16))
+    }
+}
+
+fn url_in_cells(cells: &[String], at: usize) -> Option<(String, usize, usize)> {
+    let mut text = String::new();
+    let mut starts = Vec::with_capacity(cells.len());
+    for c in cells {
+        starts.push(text.len());
+        text.push_str(c);
+    }
+    let click = *starts.get(at)?;
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("http") {
+        let start = from + rel;
+        from = start + 4;
+        let rest = &text[start..];
+        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            continue;
+        }
+        let len = rest
+            .find(|c: char| c.is_whitespace() || "<>\"'`".contains(c))
+            .unwrap_or(rest.len());
+        let url = rest[..len].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        if (start..start + url.len()).contains(&click) {
+            let from = starts.partition_point(|&s| s < start);
+            let to = starts.partition_point(|&s| s < start + url.len());
+            return Some((url.to_string(), from, to));
+        }
+    }
+    None
 }
 
 /// xterm modifier bits for a mouse report (Shift never gets here: it bypasses reporting).
@@ -324,6 +408,9 @@ impl Terminal {
             pending_size: None,
             resize_timer: None,
             apply_next_size: true,
+            resync_pending: true,
+            wheel_as_pages: false,
+            resync_timer: None,
             wheel_remainder: 0.0,
             origin: Point::default(),
             selection: None,
@@ -335,7 +422,10 @@ impl Terminal {
             thumb: (0.0, 0.0),
             track_h: 0.0,
             exited: false,
+            key_input_count: 0,
+            answers: 0,
             title: String::new(),
+            link: None,
             focus: cx.focus_handle(),
         }
     }
@@ -376,6 +466,10 @@ impl Terminal {
         }
     }
 
+    pub fn set_wheel_as_pages(&mut self, on: bool) {
+        self.wheel_as_pages = on;
+    }
+
     pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
         if (self.font_size - size).abs() > f32::EPSILON {
             self.font_size = size;
@@ -389,15 +483,65 @@ impl Terminal {
         !self.exited && self.pty.as_ref().is_some_and(|p| p.has_children())
     }
 
+    /// Is a program the shell started still running? Unlike `is_busy`, idle Git Bash and WSL
+    /// answer no; their own commands may not be seen, so also look for the prompt.
+    pub fn runs_program(&self) -> bool {
+        !self.exited && self.pty.as_ref().is_some_and(|p| p.runs_program())
+    }
+
     pub fn kill(&mut self) {
         if let Some(p) = &mut self.pty {
             p.kill();
         }
     }
 
+    pub fn screen_text(&self) -> String {
+        let mut p = lock(&self.parser);
+        let view = p.screen().scrollback();
+        p.set_scrollback(0);
+        let cols = p.screen().size().1;
+        let text = p.screen().rows(0, cols).collect::<Vec<_>>().join("\n");
+        p.set_scrollback(view);
+        text
+    }
+
+    pub fn cursor_line(&self) -> String {
+        let mut p = lock(&self.parser);
+        let view = p.screen().scrollback();
+        p.set_scrollback(0);
+        let (row, col) = p.screen().cursor_position();
+        let text = p.screen().contents_between(row, 0, row, col);
+        p.set_scrollback(view);
+        text
+    }
+
+    /// The last `max` lines of history and screen, without trailing blank ones.
+    pub fn recent_text(&self, max: usize) -> String {
+        recent_text(&mut lock(&self.parser), max)
+    }
+
+    /// Press a key named as in gpui keystrokes (`escape`, `ctrl-c`).
+    pub fn press(&mut self, keystroke: &str) -> bool {
+        let app_cursor = lock(&self.parser).screen().application_cursor();
+        let bytes = Keystroke::parse(keystroke)
+            .ok()
+            .and_then(|ks| key_bytes(&ks, app_cursor));
+        if let Some(bytes) = &bytes {
+            self.send(bytes);
+        }
+        bytes.is_some()
+    }
+
+    pub fn answers(&self) -> u64 {
+        self.answers
+    }
+
     pub fn send(&mut self, bytes: &[u8]) {
         if self.exited {
             return;
+        }
+        if is_answer(bytes) {
+            self.answers += 1;
         }
         lock(&self.parser).set_scrollback(0);
         self.write_raw(bytes);
@@ -456,7 +600,38 @@ impl Terminal {
         if let Some(p) = &self.pty {
             p.resize(rows, cols);
         }
+        if self.resync_pending {
+            self.resync_pending = false;
+            self.schedule_resync(cx);
+        }
         cx.notify();
+    }
+
+    fn schedule_resync(&mut self, cx: &mut Context<Self>) {
+        self.resync_timer = Some(cx.spawn(async move |this, cx| {
+            for delay in RESYNC_DELAYS {
+                cx.background_executor().timer(delay).await;
+                let alive = this
+                    .update(cx, |t, _| {
+                        if let Some(p) = &t.pty {
+                            p.resize(t.rows, t.cols.saturating_sub(1).max(10));
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                this.update(cx, |t, _| {
+                    if let Some(p) = &t.pty {
+                        p.resize(t.rows, t.cols);
+                    }
+                })
+                .ok();
+            }
+        }));
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -514,13 +689,14 @@ impl Terminal {
         }
         let app_cursor = lock(&self.parser).screen().application_cursor();
         if let Some(bytes) = key_bytes(ks, app_cursor) {
+            self.key_input_count += 1;
             self.send(&bytes);
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str) {
         let bracketed = lock(&self.parser).screen().bracketed_paste();
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         if bracketed {
@@ -549,8 +725,17 @@ impl Terminal {
             }
             return;
         }
+        if self.wheel_as_pages && !ev.modifiers.shift && self.history() == 0 {
+            let key: &[u8] = if lines > 0.0 { b"[5~" } else { b"[6~" };
+            self.send(key);
+            return;
+        }
         self.scroll_view(lines as i64);
         cx.notify();
+    }
+
+    fn history(&self) -> usize {
+        history_len(&mut lock(&self.parser))
     }
 
     /// Move the view `delta` rows into the history (negative: back towards the live screen).
@@ -656,6 +841,40 @@ impl Terminal {
         )
     }
 
+    fn url_at(&self, pos: Point<Pixels>) -> Option<LinkHit> {
+        let pt = self.point_at(pos);
+        let scrolled = self.scrolled.load(Ordering::Relaxed);
+        let mut p = lock(&self.parser);
+        let cols = usize::from(p.screen().size().1);
+        let mut first = pt.line;
+        while first > 0
+            && pt.line - first < 20
+            && read_line(&mut p, scrolled, first - 1).is_some_and(|l| l.wrapped)
+        {
+            first -= 1;
+        }
+        let mut cells = Vec::new();
+        let mut line = first;
+        loop {
+            let l = read_line(&mut p, scrolled, line)?;
+            let wrapped = l.wrapped;
+            cells.extend(l.cells);
+            if !wrapped || line - first >= 40 {
+                break;
+            }
+            line += 1;
+        }
+        let at = (pt.line - first) as usize * cols + usize::from(pt.col);
+        let (url, from, to) = url_in_cells(&cells, at)?;
+        Some(LinkHit {
+            url,
+            first,
+            from,
+            to,
+            cols,
+        })
+    }
+
     fn selection_text(&self) -> Option<String> {
         let sel = self.selection?;
         let scrolled = self.scrolled.load(Ordering::Relaxed);
@@ -697,6 +916,14 @@ impl Terminal {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if ev.button == MouseButton::Left
+            && (ev.modifiers.control || ev.modifiers.platform)
+            && self.in_grid(ev.position)
+            && let Some(hit) = self.url_at(ev.position)
+        {
+            cx.open_url(&hit.url);
+            return;
+        }
         let (mode, _) = self.mouse_protocol();
         if mode != vt100::MouseProtocolMode::None && !ev.modifiers.shift {
             if let Some(code) = mouse_button_code(ev.button) {
@@ -744,6 +971,14 @@ impl Terminal {
                 }
             }
             None => {
+                let link = self
+                    .in_grid(ev.position)
+                    .then(|| self.url_at(ev.position))
+                    .flatten();
+                if link != self.link {
+                    self.link = link;
+                    cx.notify();
+                }
                 let (mode, _) = self.mouse_protocol();
                 if mode == vt100::MouseProtocolMode::AnyMotion
                     && !ev.modifiers.shift
@@ -1075,14 +1310,27 @@ fn same_style(a: &Run, b: &Run) -> bool {
         && a.inverse == b.inverse
 }
 
-const ANSI: [u32; 16] = [
+/// Palette for the dark terminal.
+const ANSI_DARK: [u32; 16] = [
     0x1e1e24, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
     0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
 ];
 
+/// Palette for the light terminal: the same hues, darkened to stay readable on a light background.
+const ANSI_LIGHT: [u32; 16] = [
+    0x1f1f23, 0xc4302b, 0x1a7f4b, 0x8a6d00, 0x0451a5, 0xa626a4, 0x0e7490, 0x55555c, 0x6b6b73,
+    0xd1242f, 0x16803c, 0x9a6700, 0x1d63d8, 0xbc3fbc, 0x0b7a8c, 0x8a8a90,
+];
+
 fn indexed(i: u8) -> Rgba {
     match i {
-        0..=15 => rgb(ANSI[i as usize]),
+        0..=15 => {
+            let table = match theme::mode() {
+                theme::Mode::Dark => &ANSI_DARK,
+                theme::Mode::Light => &ANSI_LIGHT,
+            };
+            rgb(table[i as usize])
+        }
         16..=231 => {
             let i = i - 16;
             let level = |n: u8| if n == 0 { 0u32 } else { 55 + 40 * n as u32 };
@@ -1148,7 +1396,7 @@ impl Render for Terminal {
         self.cell = measure(window, self.font_size);
         let (cw, ch) = self.cell;
         let focused = self.focus.is_focused(window);
-        let (rows, selection, history, offset) = {
+        let (rows, selection, link_rows, history, offset) = {
             let mut p = lock(&self.parser);
             let history = history_len(&mut p);
             let offset = p.screen().scrollback();
@@ -1160,7 +1408,16 @@ impl Render for Terminal {
             let selection: Vec<_> = (0..u64::from(screen_rows))
                 .map(|r| self.selection.and_then(|s| s.row_range(top + r, cols)))
                 .collect();
-            (build_rows(p.screen(), focused), selection, history, offset)
+            let link_rows: Vec<_> = (0..u64::from(screen_rows))
+                .map(|r| self.link.as_ref().and_then(|l| l.row_range(top + r)))
+                .collect();
+            (
+                build_rows(p.screen(), focused),
+                selection,
+                link_rows,
+                history,
+                offset,
+            )
         };
 
         // Scrollbar thumb: sized by the share of the buffer on screen, parked by the view offset.
@@ -1175,6 +1432,8 @@ impl Render for Terminal {
             (0.0, 0.0)
         };
         let highlights = selection_rects(&selection, cw, ch);
+        let underlines = selection_rects(&link_rows, cw, ch);
+        let over_link = self.link.is_some();
         let dragging_bar = matches!(self.drag, Some(Drag::Scrollbar { .. }));
 
         let me = cx.entity();
@@ -1198,6 +1457,7 @@ impl Render for Terminal {
             .p(px(8.0))
             .bg(theme::bg_terminal())
             .overflow_hidden()
+            .when(over_link, |s| s.cursor_pointer())
             .font_family(theme::FONT)
             .text_size(px(self.font_size))
             .line_height(px(ch))
@@ -1264,6 +1524,15 @@ impl Render for Terminal {
                             .h(px(ch))
                             .bg(theme::accent().opacity(SELECTION_ALPHA))
                     }))
+                    .children(underlines.into_iter().map(|(x, y, w)| {
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y + ch - 2.0))
+                            .w(px(w))
+                            .h(px(1.0))
+                            .bg(theme::accent())
+                    }))
                     .when(show_bar, |s| {
                         s.child(
                             div()
@@ -1301,10 +1570,35 @@ impl Render for Terminal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_text_reaches_into_history_and_joins_wrapped_rows() {
+        let mut p = vt100::Parser::new(3, 10, 100);
+        for n in 0..20 {
+            p.process(format!("line {n}\r\n").as_bytes());
+        }
+        p.process(b"abcdefghijklm\r\n");
+        assert_eq!(
+            recent_text(&mut p, 6),
+            "line 17\nline 18\nline 19\nabcdefghijklm"
+        );
+        assert_eq!(recent_text(&mut p, 100).lines().count(), 21);
+        assert_eq!(p.screen().scrollback(), 0);
+    }
+
     use super::*;
 
     fn keys(s: &str, app: bool) -> Option<Vec<u8>> {
         key_bytes(&Keystroke::parse(s).unwrap(), app)
+    }
+
+    #[test]
+    fn only_choosing_keys_answer_a_dialog() {
+        for bytes in [&b"\r"[..], b"\x1b", b"\x1b[Z", b"2"] {
+            assert!(is_answer(bytes), "{bytes:?}");
+        }
+        for bytes in [&b"\x1b[A"[..], b"\x1b[<64;1;1M", b"\x1b[5~", b"a", b"12"] {
+            assert!(!is_answer(bytes), "{bytes:?}");
+        }
     }
 
     #[test]
@@ -1450,6 +1744,20 @@ mod tests {
         assert!(first.wrapped);
         assert_eq!(row_text(&first), "abcde");
         assert!(!read_line(&mut p, 0, 1).unwrap().wrapped);
+    }
+
+    #[test]
+    fn urls_are_found_under_the_pointer() {
+        let cells: Vec<String> = "  Local: http://localhost:5173/, ok"
+            .chars()
+            .map(|c| c.to_string())
+            .collect();
+        assert_eq!(
+            url_in_cells(&cells, 12),
+            Some(("http://localhost:5173/".to_string(), 9, 31))
+        );
+        assert_eq!(url_in_cells(&cells, 2), None);
+        assert_eq!(url_in_cells(&cells, 33), None);
     }
 
     #[test]

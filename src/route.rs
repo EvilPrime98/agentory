@@ -2,15 +2,27 @@
 
 use crate::i18n::t;
 
-/// App pages. `Skills` and `Docs` carry the id of the project it manages; `SkillEditor` the project id and
+/// App pages. `Skills`, `Docs`, `Git`, `Github` and `SessionHistory` carry the id of the project it manages; `SkillEditor` the project id and
 /// the name of the installed skill being edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Sessions,
     Settings,
+    ClaudeSettings,
     Skills(String),
     Docs(String),
+    /// Source control of this project id's repo.
+    Git(String),
+    Github(String),
+    /// Previous Claude Code sessions, opened filtered to this project id.
+    SessionHistory(String),
+    Context(String, String),
     SkillEditor(String, String),
+    DocPreview(String, String),
+    Workflows(String),
+    Graphify(String),
+    /// The agent office of this project id.
+    Office(String),
     /// Review and apply the change of the Modify session with this id.
     Review(String),
 }
@@ -25,9 +37,18 @@ impl Route {
         t(match self {
             Self::Sessions => "route.sessions",
             Self::Settings => "settings.title",
+            Self::ClaudeSettings => "claude_settings.title",
             Self::Skills(_) => "skills.title",
             Self::Docs(_) => "docs.title",
+            Self::Git(_) => "git.title",
+            Self::Github(_) => "github.title",
+            Self::SessionHistory(_) => "history.title",
+            Self::Context(..) => "context.title",
             Self::SkillEditor(..) => "skill_editor.title",
+            Self::DocPreview(..) => "doc_preview.title",
+            Self::Workflows(_) => "workflows.title",
+            Self::Graphify(_) => "graphify.title",
+            Self::Office(_) => "office.title",
             Self::Review(_) => "review.title",
         })
     }

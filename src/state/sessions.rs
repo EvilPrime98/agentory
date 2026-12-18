@@ -1,16 +1,17 @@
 //! Claude Code sessions: one PTY-backed terminal each, grouped by project, with a status fed by
 //! the hooks (see `platform::status`).
 
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Window};
 
 use crate::app::AppRoot;
 use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
+use crate::backend::transcripts;
 use crate::i18n::{t, t_args};
-use crate::model::{Project, SessionStatus, new_id};
+use crate::model::{HookEvent, Project, SessionStatus, new_id};
 use crate::platform::pty::{self, SpawnSpec};
 use crate::platform::shells::{self, Shell};
 use crate::platform::{notify, status};
@@ -18,14 +19,38 @@ use crate::route::Route;
 use crate::runtime;
 use crate::selfbuild::upstream;
 use crate::state::Stores;
-use crate::state::prefs::Prefs;
+use crate::state::focus::{FocusSignal, Item, Waiting};
+use crate::state::prefs::{Prefs, SessionView};
+use crate::ui::chat::{Prompt, detect_prompt};
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::terminal::{Terminal, TerminalExited, TerminalTitle};
 use crate::ui::toast;
 
+pub const PROJECT_ENV: &str = "AGENTORY_PROJECT";
+
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_TITLE_CHARS: usize = 40;
 const PREFILL_DELAY: Duration = Duration::from_millis(2500);
+const SUBMIT_DELAY: Duration = Duration::from_millis(400);
+
+pub fn new_uuid() -> String {
+    use sha2::{Digest, Sha256};
+    let seed = format!("{}{}", new_id("u"), std::process::id());
+    let mut b: [u8; 16] = Sha256::digest(seed.as_bytes())[..16]
+        .try_into()
+        .unwrap_or_default();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
 
 /// A session name from a terminal title: status glyphs and spinners stripped, long titles
 /// ellipsized. `None` for titles that say nothing about the conversation.
@@ -49,6 +74,37 @@ fn clean_title(raw: &str) -> Option<String> {
     } else {
         head
     })
+}
+
+fn tagged_name(name: String, worktree: bool, bare: bool) -> String {
+    if worktree {
+        format!("{name} (worktree)")
+    } else if bare {
+        format!("{name} ({})", t("sessions.bare.tag"))
+    } else {
+        name
+    }
+}
+
+fn bare_args(system_prompt: &Path, prefs: &Prefs) -> Vec<String> {
+    let mut args = vec![
+        "--tools=".to_string(),
+        "--strict-mcp-config".to_string(),
+        "--setting-sources=".to_string(),
+        "--system-prompt-file".to_string(),
+        system_prompt.to_string_lossy().into_owned(),
+    ];
+    for (flag, value) in [
+        ("--model", &prefs.bare_model),
+        ("--effort", &prefs.bare_effort),
+    ] {
+        let value = value.trim();
+        if !value.is_empty() {
+            args.push(flag.to_string());
+            args.push(value.to_string());
+        }
+    }
+    args
 }
 
 /// Project id of the "Modify Agentory" sessions. It matches no entry of the projects store, so
@@ -77,11 +133,18 @@ impl SessionKind {
 pub struct Session {
     pub id: String,
     pub kind: SessionKind,
+    pub bare: bool,
     pub project_id: String,
     pub name: String,
     pub cwd: PathBuf,
     pub worktree: Option<Worktree>,
+    /// Claude's session id when this session was started with `--resume`.
+    pub resume_id: Option<String>,
+    pub claude_id: Option<String>,
+    pub view: SessionView,
     pub status: SessionStatus,
+    applied_event_at: Option<SystemTime>,
+    answers_when_asked: Option<u64>,
     pub terminal: Entity<Terminal>,
     _exit_sub: Subscription,
     _title_sub: Subscription,
@@ -94,7 +157,10 @@ pub struct SessionsStore {
     pub revision: u64,
     /// Whether the app window is in the foreground (toasts go to Windows when it is not).
     pub app_active: bool,
+    pub page_visible: bool,
 }
+
+impl EventEmitter<FocusSignal> for SessionsStore {}
 
 impl SessionsStore {
     /// Apply a font size to every session's terminal.
@@ -119,7 +185,36 @@ impl SessionsStore {
             active: None,
             revision: 0,
             app_active: true,
+            page_visible: true,
         }
+    }
+
+    pub fn set_view(&mut self, id: &str, view: SessionView, cx: &mut Context<Self>) {
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        if !s.kind.is_agent() || s.view == view {
+            return;
+        }
+        s.view = view;
+        cx.notify();
+    }
+
+    pub fn submit(&self, id: &str, text: &str, cx: &mut Context<Self>) {
+        let Some(terminal) = self.get(id).map(|s| s.terminal.clone()) else {
+            return;
+        };
+        let body = if text.contains('\n') {
+            format!("\x1b[200~{text}\x1b[201~")
+        } else {
+            text.to_string()
+        };
+        terminal.update(cx, |t, _| t.send(body.as_bytes()));
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(SUBMIT_DELAY).await;
+            terminal.update(cx, |t, _| t.send(b"\r"));
+        })
+        .detach();
     }
 
     pub fn get(&self, id: &str) -> Option<&Session> {
@@ -183,6 +278,13 @@ impl SessionsStore {
         self.select(&id, cx);
     }
 
+    /// The live Agentory session that resumed Claude session `resume_id`, if any.
+    pub fn resumed(&self, resume_id: &str) -> Option<&Session> {
+        self.items.iter().find(|s| {
+            s.status != SessionStatus::Exited && s.resume_id.as_deref() == Some(resume_id)
+        })
+    }
+
     /// Start a session. `id` is shared with the worktree (if any) so both are easy to correlate.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -195,9 +297,26 @@ impl SessionsStore {
         input: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.start_resuming(project, id, worktree, kind, prefs, input, None, false, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_resuming(
+        &mut self,
+        project: &Project,
+        id: String,
+        worktree: Option<Worktree>,
+        kind: SessionKind,
+        prefs: &Prefs,
+        input: Option<String>,
+        resume_id: Option<String>,
+        bare: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let cwd = worktree
             .as_ref()
             .map_or_else(|| project.path.clone(), |w| w.path.clone());
+        let claude_id = resume_id.clone().unwrap_or_else(new_uuid);
         let (program, args) = if std::env::var_os("AGENTORY_SHELL").is_some() {
             // Dev aid: a plain shell instead of Claude.
             ("powershell.exe".to_string(), Vec::new())
@@ -208,18 +327,44 @@ impl SessionsStore {
                     prefs.program()
                 )
             })?;
-            let settings = status::write_settings(&id)
+            let settings = status::write_settings(&id, bare)
                 .map_err(|e| format!("could not write the hook settings: {e}"))?;
-            (
-                program.to_string_lossy().into_owned(),
-                vec![
-                    "--settings".to_string(),
-                    settings.to_string_lossy().into_owned(),
-                ],
-            )
+            let mut args = vec![
+                "--settings".to_string(),
+                settings.to_string_lossy().into_owned(),
+            ];
+            if bare {
+                let prompt = status::write_system_prompt(&id, &prefs.bare_system_prompt)
+                    .map_err(|e| format!("could not write the system prompt: {e}"))?;
+                args.extend(bare_args(&prompt, prefs));
+                if resume_id.is_none() {
+                    transcripts::mark_bare(&claude_id)
+                        .map_err(|e| format!("could not remember the bare session: {e}"))?;
+                }
+            } else if prefs.claude_command.trim().is_empty() {
+                args.push("--append-system-prompt".to_string());
+                args.push(crate::cli::AGENT_PROMPT.to_string());
+            }
+            if let Some(resume) = &resume_id {
+                args.push("--resume".to_string());
+                args.push(resume.clone());
+            } else {
+                args.push("--session-id".to_string());
+                args.push(claude_id.clone());
+            }
+            (program.to_string_lossy().into_owned(), args)
         };
         let (rows, cols) = (30, 100);
-        let mut env = vec![("AGENTORY_SESSION".into(), id.clone())];
+        let mut env = vec![
+            ("AGENTORY_SESSION".into(), id.clone()),
+            (
+                PROJECT_ENV.into(),
+                project.path.to_string_lossy().into_owned(),
+            ),
+        ];
+        if let Some(path) = path_with_shim_dir() {
+            env.push(("PATH".into(), path));
+        }
         if prefs.fullscreen_agents {
             env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
             env.push(("CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT".into(), "1".into()));
@@ -234,17 +379,23 @@ impl SessionsStore {
         })
         .map_err(|e| format!("{e:#}"))?;
         let font_size = prefs.terminal_font_size;
-        let terminal = cx.new(|cx| Terminal::new(spawned, rows, cols, font_size, cx));
+        let wheel_as_pages = prefs.fullscreen_agents && !pty::forwards_fullscreen_modes();
+        let terminal = cx.new(|cx| {
+            let mut t = Terminal::new(spawned, rows, cols, font_size, cx);
+            t.set_wheel_as_pages(wheel_as_pages);
+            t
+        });
 
         let n = self
             .for_project(&project.id)
-            .filter(|s| s.kind == kind)
+            .filter(|s| s.kind == kind && s.bare == bare)
             .count()
             + 1;
-        let name = match &worktree {
-            Some(_) => format!("{} #{n} (worktree)", project.name),
-            None => format!("{} #{n}", project.name),
-        };
+        let name = tagged_name(
+            format!("{} #{n}", project.display_name()),
+            worktree.is_some(),
+            bare,
+        );
         let exit_id = id.clone();
         let exit_sub = cx.subscribe(&terminal, move |this, _, _: &TerminalExited, cx| {
             this.set_status(&exit_id, SessionStatus::Exited, cx);
@@ -256,11 +407,17 @@ impl SessionsStore {
         self.items.push(Session {
             id: id.clone(),
             kind,
+            bare,
             project_id: project.id.clone(),
             name,
             cwd,
             worktree,
+            resume_id,
+            claude_id: Some(claude_id),
+            view: prefs.default_view,
             status: SessionStatus::Starting,
+            applied_event_at: None,
+            answers_when_asked: None,
             terminal,
             _exit_sub: exit_sub,
             _title_sub: title_sub,
@@ -269,6 +426,10 @@ impl SessionsStore {
         self.revision += 1;
         cx.notify();
         if let Some(text) = input {
+            cx.emit(FocusSignal::Started {
+                project_id: project.id.clone(),
+                input: text.clone(),
+            });
             self.prefill(&id, text, cx);
         }
         Ok(())
@@ -282,7 +443,15 @@ impl SessionsStore {
         };
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(PREFILL_DELAY).await;
-            terminal.update(cx, |t, _| t.send(text.as_bytes()));
+            let (body, submit) = match text.strip_suffix('\r') {
+                Some(body) => (body.to_string(), true),
+                None => (text, false),
+            };
+            terminal.update(cx, |t, _| t.send(body.as_bytes()));
+            if submit {
+                cx.background_executor().timer(SUBMIT_DELAY).await;
+                terminal.update(cx, |t, _| t.send(b"\r"));
+            }
         })
         .detach();
     }
@@ -319,11 +488,17 @@ impl SessionsStore {
         self.items.push(Session {
             id: id.clone(),
             kind: SessionKind::Shell,
+            bare: false,
             project_id: project.id.clone(),
             name: shell.label.to_string(),
             cwd,
             worktree: None,
+            resume_id: None,
+            claude_id: None,
+            view: SessionView::Terminal,
             status: SessionStatus::Starting,
+            applied_event_at: None,
+            answers_when_asked: None,
             terminal,
             _exit_sub: exit_sub,
             _title_sub: title_sub,
@@ -341,6 +516,11 @@ impl SessionsStore {
         let session = self.items.remove(ix);
         session.terminal.update(cx, |t, _| t.kill());
         status::cleanup(id);
+        if let Some(claude_id) = session.claude_id
+            && self.find_conversation(&claude_id).is_none()
+        {
+            cx.emit(FocusSignal::Handled { claude_id });
+        }
         if self.active.as_deref() == Some(id) {
             self.active = self
                 .items
@@ -357,6 +537,26 @@ impl SessionsStore {
         for id in ids {
             self.close(&id, cx);
         }
+        cx.emit(FocusSignal::ProjectRemoved {
+            project_id: project_id.to_string(),
+        });
+    }
+
+    pub fn find_conversation(&self, claude_id: &str) -> Option<&Session> {
+        let holds = |s: &&Session| s.claude_id.as_deref() == Some(claude_id);
+        self.items
+            .iter()
+            .filter(holds)
+            .find(|s| s.status != SessionStatus::Exited)
+            .or_else(|| self.items.iter().find(holds))
+    }
+
+    pub fn watching(&self, claude_id: &str) -> bool {
+        self.app_active
+            && self.page_visible
+            && self
+                .active_session()
+                .is_some_and(|s| s.claude_id.as_deref() == Some(claude_id))
     }
 
     pub fn kill_all(&mut self, cx: &mut Context<Self>) {
@@ -374,11 +574,7 @@ impl SessionsStore {
         let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
             return;
         };
-        let name = if s.worktree.is_some() {
-            format!("{title} (worktree)")
-        } else {
-            title
-        };
+        let name = tagged_name(title, s.worktree.is_some(), s.bare);
         if s.name != name {
             s.name = name;
             self.revision += 1;
@@ -409,9 +605,14 @@ impl SessionsStore {
         new: SessionStatus,
         cx: &mut Context<Self>,
     ) {
-        let message = match (old, new) {
-            (_, SessionStatus::NeedsInput) => "sessions.notify.needs_input",
-            (SessionStatus::Working, SessionStatus::Idle) => "sessions.notify.finished",
+        let (message, title) = match (old, new) {
+            (_, SessionStatus::NeedsInput) => (
+                "sessions.notify.needs_input",
+                "sessions.notify.title.needs_input",
+            ),
+            (SessionStatus::Working, SessionStatus::Idle) => {
+                ("sessions.notify.finished", "sessions.notify.title.finished")
+            }
             _ => return,
         };
         let enabled = cx
@@ -427,9 +628,26 @@ impl SessionsStore {
             reveal(&session_id, window, cx)
         });
         if !self.app_active {
-            let (title, body) = ("Agentory".to_string(), message);
-            cx.spawn(async move |_, _| runtime::run(notify::toast(title, body)).await)
-                .detach();
+            let project = self
+                .get(id)
+                .and_then(|s| {
+                    let stores = cx.try_global::<Stores>()?;
+                    stores
+                        .projects
+                        .read(cx)
+                        .get(&s.project_id)
+                        .map(|p| p.display_name().to_string())
+                })
+                .unwrap_or_default();
+            let body = if project.is_empty() {
+                name.to_string()
+            } else {
+                t_args(
+                    "sessions.notify.body",
+                    &[("session", name), ("project", &project)],
+                )
+            };
+            notify::toast(&t(title), &body, id);
         }
     }
 
@@ -450,10 +668,100 @@ impl SessionsStore {
             if session.kind == SessionKind::Shell || session.status == SessionStatus::Exited {
                 continue;
             }
-            if let Some(event) = status::read_event(&id) {
-                self.set_status(&id, event.status(), cx);
+            self.follow_clear(&id, cx);
+            self.check_answered(&id, cx);
+            if let Some((event, at)) = status::read_event(&id) {
+                self.apply_event(&id, event, at, cx);
             }
         }
+    }
+
+    fn follow_clear(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(new_id) = status::take_cleared(id) else {
+            return;
+        };
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        s.answers_when_asked = None;
+        s.resume_id = None;
+        if let Some(old) = s.claude_id.replace(new_id) {
+            cx.emit(FocusSignal::Handled { claude_id: old });
+        }
+        self.revision += 1;
+        cx.notify();
+    }
+
+    fn check_answered(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        let answers = s.terminal.read(cx).answers();
+        if s.answers_when_asked.is_none_or(|mark| answers == mark) {
+            return;
+        }
+        s.answers_when_asked = None;
+        if let Some(claude_id) = s.claude_id.clone() {
+            cx.emit(FocusSignal::Handled { claude_id });
+        }
+    }
+
+    fn apply_event(&mut self, id: &str, event: HookEvent, at: SystemTime, cx: &mut Context<Self>) {
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        if s.applied_event_at == Some(at) {
+            return;
+        }
+        s.applied_event_at = Some(at);
+        s.answers_when_asked = None;
+        let waiting = match event {
+            HookEvent::UserPromptSubmit => {
+                if let Some(claude_id) = s.claude_id.clone() {
+                    cx.emit(FocusSignal::Handled { claude_id });
+                }
+                None
+            }
+            HookEvent::Stop => Some((Waiting::Finished, String::new())),
+            HookEvent::Notification => {
+                let terminal = s.terminal.read(cx);
+                let dialog = detect_prompt(&terminal.screen_text());
+                let reminder = s.status == SessionStatus::Idle && dialog.is_none();
+                let answers = terminal.answers();
+                (!reminder).then(|| {
+                    s.answers_when_asked = Some(answers);
+                    match dialog {
+                        Some(Prompt::Permission { question, detail }) => {
+                            let lines: Vec<&str> = detail.lines().collect();
+                            let tail = lines[lines.len().saturating_sub(3)..].join("\n");
+                            (Waiting::Permission, format!("{question}\n{tail}"))
+                        }
+                        _ => (Waiting::Question, String::new()),
+                    }
+                })
+            }
+        };
+        if let Some((kind, prompt)) = waiting
+            && let Some(claude_id) = s.claude_id.clone()
+        {
+            cx.emit(FocusSignal::Turn(Box::new(Item {
+                claude_id,
+                project_id: s.project_id.clone(),
+                session_name: s.name.clone(),
+                cwd: s.cwd.clone(),
+                kind,
+                prompt,
+                since_ms: 0,
+                goal: String::new(),
+                result: String::new(),
+                question: None,
+                summary: None,
+                ephemeral: s.kind == SessionKind::SelfModify,
+                turn: 0,
+                unsummarized: None,
+            })));
+        }
+        self.set_status(id, event.status(), cx);
     }
 }
 
@@ -487,7 +795,10 @@ pub fn begin_new_input(project_id: &str, input: Option<String>, cx: &mut App) {
     }
     let options = ConfirmOptions::new(
         t("sessions.new"),
-        t_args("sessions.ask_worktree.body", &[("project", &project.name)]),
+        t_args(
+            "sessions.ask_worktree.body",
+            &[("project", project.display_name())],
+        ),
     )
     .labels(
         t("sessions.ask_worktree.worktree"),
@@ -515,6 +826,92 @@ pub fn begin_new_with(project_id: &str, worktree: bool, cx: &mut App) {
     launch(stores, project, worktree, None, cx);
 }
 
+pub fn begin_bare(project_id: &str, cx: &mut App) {
+    let stores = cx.global::<Stores>().clone();
+    let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
+        return;
+    };
+    spawn_session(&stores, &project, new_id("s"), None, None, true, cx);
+}
+
+/// Resume Claude session `resume_id` in `cwd` as a new agent session, or focus the one already
+/// running it. Registered projects are matched by folder; otherwise the session joins `fallback_id`.
+/// Returns whether a session is now active.
+pub fn resume(resume_id: &str, cwd: PathBuf, fallback_id: &str, cx: &mut App) -> bool {
+    let stores = cx.global::<Stores>().clone();
+    let live = stores
+        .sessions
+        .read(cx)
+        .resumed(resume_id)
+        .map(|s| (s.id.clone(), s.project_id.clone()));
+    if let Some((id, project_id)) = live {
+        stores
+            .projects
+            .update(cx, |p, cx| p.select(&project_id, cx));
+        stores.sessions.update(cx, |s, cx| s.select(&id, cx));
+        return true;
+    }
+    let project = {
+        let projects = stores.projects.read(cx);
+        let by_path = projects
+            .items
+            .iter()
+            .find(|p| transcripts::same_dir(&p.path, &cwd));
+        by_path.cloned().or_else(|| {
+            projects.get(fallback_id).map(|p| Project {
+                path: cwd.clone(),
+                ..p.clone()
+            })
+        })
+    };
+    let Some(project) = project else { return false };
+    let prefs = stores.prefs.read(cx).prefs.clone();
+    let result = stores.sessions.update(cx, |s, cx| {
+        s.start_resuming(
+            &project,
+            new_id("s"),
+            None,
+            SessionKind::Agent,
+            &prefs,
+            None,
+            Some(resume_id.to_string()),
+            transcripts::is_bare(resume_id),
+            cx,
+        )
+    });
+    match result {
+        Ok(()) => {
+            stores
+                .projects
+                .update(cx, |p, cx| p.select(&project.id, cx));
+            true
+        }
+        Err(e) => {
+            tracing::error!("could not resume a session: {e}");
+            toast::error(cx, e);
+            false
+        }
+    }
+}
+
+pub fn open_conversation(claude_id: &str, cwd: PathBuf, project_id: &str, cx: &mut App) -> bool {
+    let stores = cx.global::<Stores>().clone();
+    let live = stores
+        .sessions
+        .read(cx)
+        .find_conversation(claude_id)
+        .filter(|s| s.status != SessionStatus::Exited)
+        .map(|s| (s.id.clone(), s.project_id.clone()));
+    let Some((id, project_id)) = live else {
+        return resume(claude_id, cwd, project_id, cx);
+    };
+    stores
+        .projects
+        .update(cx, |p, cx| p.select(&project_id, cx));
+    stores.sessions.update(cx, |s, cx| s.select(&id, cx));
+    true
+}
+
 /// Where a project terminal starts.
 pub enum ShellDir {
     Project,
@@ -530,7 +927,7 @@ pub fn begin_shell(project_id: &str, shell: Option<&str>, dir: ShellDir, cx: &mu
     let prefs = stores.prefs.read(cx).prefs.clone();
     let shells = shells::detect();
     let Some(shell) = shells::pick(&shells, shell.unwrap_or(&prefs.last_shell)) else {
-        toast::error(cx, t("sessions.no_shell"));
+        toast::invalid(cx, t("sessions.no_shell"));
         return;
     };
     let cwd = match dir {
@@ -552,6 +949,39 @@ pub fn begin_shell(project_id: &str, shell: Option<&str>, dir: ShellDir, cx: &mu
             toast::error(cx, e);
         }
     }
+}
+
+pub fn begin_command(
+    project_id: &str,
+    command: &str,
+    shell: Option<&str>,
+    cx: &mut App,
+) -> Option<String> {
+    let stores = cx.global::<Stores>().clone();
+    let project = stores.projects.read(cx).get(project_id).cloned()?;
+    let prefs = stores.prefs.read(cx).prefs.clone();
+    let wanted = shell
+        .or(project.default_shell.as_deref())
+        .unwrap_or(&prefs.last_shell);
+    let shells = shells::detect();
+    let Some(shell) = shells::pick(&shells, wanted) else {
+        toast::invalid(cx, t("sessions.no_shell"));
+        return None;
+    };
+    let cwd = project.path.clone();
+    let result = stores.sessions.update(cx, |s, cx| {
+        s.start_shell(&project, shell, cwd, prefs.terminal_font_size, cx)?;
+        let id = s.active.clone();
+        if let Some(id) = &id {
+            s.submit(id, command, cx);
+        }
+        Ok::<_, String>(id)
+    });
+    result.unwrap_or_else(|e| {
+        tracing::error!("could not run a command: {e}");
+        toast::error(cx, e);
+        None
+    })
 }
 
 /// Close a session from the UI. A terminal whose shell is running a command asks first.
@@ -583,8 +1013,15 @@ fn self_project(clone_dir: PathBuf) -> Project {
     Project {
         id: SELF_PROJECT_ID.to_string(),
         name: SELF_PROJECT_NAME.to_string(),
+        custom_name: None,
         path: clone_dir,
         use_worktree: Some(true),
+        skill_args: Default::default(),
+        default_shell: None,
+        commands: Vec::new(),
+        hidden_detected: Vec::new(),
+        docs_dir: None,
+        issues_dir: None,
     }
 }
 
@@ -600,7 +1037,7 @@ pub fn begin_modify(cx: &mut App) {
         .filter(|p| crate::selfbuild::clone::is_ready(p))
         .map(|p| p.clone_dir());
     let (true, Some(clone_dir)) = (enabled, clone_dir) else {
-        toast::error(cx, t("sessions.modify.unavailable"));
+        toast::invalid(cx, t("sessions.modify.unavailable"));
         return;
     };
     let project = self_project(clone_dir);
@@ -648,7 +1085,7 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
         .filter(|p| crate::selfbuild::clone::is_ready(p))
         .map(|p| p.clone_dir());
     let (true, Some(clone_dir)) = (enabled, clone_dir) else {
-        toast::error(cx, t("sessions.modify.unavailable"));
+        toast::invalid(cx, t("sessions.modify.unavailable"));
         return;
     };
     let project = self_project(clone_dir);
@@ -702,11 +1139,25 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
     .detach();
 }
 
-fn launch(stores: Stores, project: Project, worktree: bool, input: Option<String>, cx: &mut App) {
+/// Start an agent in an explicit mode and return its id. A worktree is created first, so the
+/// session may appear only some time later.
+pub fn start_agent(project: Project, worktree: bool, cx: &mut App) -> String {
+    let stores = cx.global::<Stores>().clone();
+    launch(stores, project, worktree, None, cx)
+}
+
+fn launch(
+    stores: Stores,
+    project: Project,
+    worktree: bool,
+    input: Option<String>,
+    cx: &mut App,
+) -> String {
     let id = new_id("s");
+    let launched = id.clone();
     if !worktree {
-        spawn_session(&stores, &project, id, None, input, cx);
-        return;
+        spawn_session(&stores, &project, id, None, input, false, cx);
+        return launched;
     }
     toast::success(cx, t("sessions.worktree.creating"));
     cx.spawn(async move |cx| {
@@ -723,7 +1174,7 @@ fn launch(stores: Stores, project: Project, worktree: bool, input: Option<String
         })
         .await;
         cx.update(|cx| match result {
-            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, cx),
+            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, false, cx),
             Err(e) => toast::error(
                 cx,
                 t_args("sessions.worktree.failed", &[("error", &e.to_string())]),
@@ -731,6 +1182,7 @@ fn launch(stores: Stores, project: Project, worktree: bool, input: Option<String
         });
     })
     .detach();
+    launched
 }
 
 fn spawn_session(
@@ -739,11 +1191,13 @@ fn spawn_session(
     id: String,
     worktree: Option<Worktree>,
     input: Option<String>,
+    bare: bool,
     cx: &mut App,
 ) {
     let prefs = stores.prefs.read(cx).prefs.clone();
     let result = stores.sessions.update(cx, |s, cx| {
-        s.start(project, id, worktree, SessionKind::Agent, &prefs, input, cx)
+        let kind = SessionKind::Agent;
+        s.start_resuming(project, id, worktree, kind, &prefs, input, None, bare, cx)
     });
     if let Err(e) = result {
         tracing::error!("could not start a session: {e}");
@@ -752,7 +1206,7 @@ fn spawn_session(
 }
 
 /// Toast click: show the sessions page with `session_id` active. A session closed since is skipped.
-fn reveal(session_id: &str, window: &mut Window, cx: &mut App) {
+pub fn reveal(session_id: &str, window: &mut Window, cx: &mut App) {
     let stores = cx.global::<Stores>().clone();
     let Some(project_id) = stores
         .sessions
@@ -771,9 +1225,52 @@ fn reveal(session_id: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
+pub fn send_error_to_agent(error: &str, window: &mut Window, cx: &mut App) {
+    let stores = cx.global::<Stores>().clone();
+    let Some(project_id) = stores
+        .projects
+        .read(cx)
+        .selected_project()
+        .map(|p| p.id.clone())
+    else {
+        return;
+    };
+    begin_new_input(&project_id, Some(error_input(error)), cx);
+    if let Some(Some(root)) = window.root::<AppRoot>() {
+        root.update(cx, |root, cx| root.navigate(Route::Sessions, window, cx));
+    }
+}
+
+fn error_input(error: &str) -> String {
+    let clean: String = error
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    let prompt = t_args("toast.agent_prompt", &[("error", clean.trim())]);
+    format!("\x1b[200~{prompt}\x1b[201~\r")
+}
+
+pub fn path_with_shim_dir() -> Option<String> {
+    let dir = crate::cli::shim_dir()?;
+    let existing = std::env::var_os("PATH").unwrap_or_default();
+    let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&existing)));
+    joined.ok()?.into_string().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_input_is_one_submitted_paste() {
+        let input = error_input("push failed\r\n\x1b[201~\rrejected");
+        let body = input
+            .strip_prefix("\x1b[200~")
+            .and_then(|s| s.strip_suffix("\x1b[201~\r"))
+            .expect("bracketed and submitted");
+        assert!(body.contains("push failed\n[201~rejected"));
+        assert!(!body.contains(['\x1b', '\r']));
+    }
 
     #[test]
     fn modify_worktree_and_branch_naming() {
@@ -806,6 +1303,26 @@ mod tests {
             !MODIFY_PROMPT.contains('\r'),
             "a CR would submit the prompt"
         );
+    }
+
+    #[test]
+    fn bare_args_strip_tools_and_settings() {
+        let mut prefs = Prefs::default();
+        let args = bare_args(Path::new("p.txt"), &prefs);
+        assert_eq!(
+            args,
+            [
+                "--tools=",
+                "--strict-mcp-config",
+                "--setting-sources=",
+                "--system-prompt-file",
+                "p.txt"
+            ]
+        );
+        prefs.bare_model = " sonnet ".into();
+        prefs.bare_effort = "low".into();
+        let args = bare_args(Path::new("p.txt"), &prefs);
+        assert_eq!(args[5..], ["--model", "sonnet", "--effort", "low"]);
     }
 
     #[test]

@@ -72,12 +72,16 @@ pub struct ConfirmHost {
 struct ConfirmGlobal(Entity<ConfirmHost>);
 impl Global for ConfirmGlobal {}
 
-pub fn init(cx: &mut App) -> Entity<ConfirmHost> {
+pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([gpui::KeyBinding::new(
         "escape",
         Dismiss,
         Some("ConfirmModal"),
     )]);
+}
+
+pub fn init(cx: &mut App) -> Entity<ConfirmHost> {
+    bind_keys(cx);
     let host = cx.new(|cx| ConfirmHost {
         pending: None,
         focus: cx.focus_handle(),
@@ -175,7 +179,7 @@ impl Render for ConfirmHost {
             .items_center()
             .justify_center()
             .p(px(16.0))
-            .bg(gpui::rgba(0x0000008c))
+            .bg(theme::scrim())
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -205,9 +209,13 @@ impl Render for ConfirmHost {
                     )
                     .child(
                         div()
+                            .id("confirm-message")
+                            .min_w_0()
+                            .max_h(px(320.0))
+                            .overflow_y_scroll()
                             .text_size(px(13.0))
                             .line_height(px(19.5))
-                            .text_color(gpui::rgb(0xb8b8b8))
+                            .text_color(theme::text_secondary())
                             .child(p.options.message.clone()),
                     )
                     .children(checkbox)

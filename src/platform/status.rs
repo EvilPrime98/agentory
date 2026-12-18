@@ -6,6 +6,7 @@
 //! settings file is touched, and sessions started outside the app are unaffected.
 
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use serde_json::json;
 
@@ -31,10 +32,36 @@ fn shell_path(p: &std::path::Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+const BARE_HOOK: &str = "agentory bare-hook";
+const CLEAR_HOOK: &str = "agentory clear-hook";
+
+fn cleared_file(session_id: &str) -> PathBuf {
+    status_dir().join(format!("{session_id}.claude"))
+}
+
+pub fn write_cleared(session_id: &str, claude_id: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(status_dir())?;
+    std::fs::write(cleared_file(session_id), claude_id)
+}
+
+pub fn take_cleared(session_id: &str) -> Option<String> {
+    let path = cleared_file(session_id);
+    let id = std::fs::read_to_string(&path).ok()?.trim().to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let _ = std::fs::remove_file(path);
+    Some(id)
+}
+
+fn system_prompt_file(session_id: &str) -> PathBuf {
+    status_dir().join(format!("{session_id}.system.txt"))
+}
+
 /// The hook settings document for `session_id`.
-pub fn settings_json(session_id: &str) -> serde_json::Value {
+pub fn settings_json(session_id: &str, bare: bool) -> serde_json::Value {
     let target = shell_path(&status_file(session_id));
-    let hooks: serde_json::Map<String, serde_json::Value> = HookEvent::ALL
+    let mut hooks: serde_json::Map<String, serde_json::Value> = HookEvent::ALL
         .into_iter()
         .map(|ev| {
             (
@@ -46,24 +73,40 @@ pub fn settings_json(session_id: &str) -> serde_json::Value {
             )
         })
         .collect();
+    let mut on_clear = vec![json!({ "type": "command", "command": CLEAR_HOOK })];
+    if bare {
+        on_clear.push(json!({ "type": "command", "command": BARE_HOOK }));
+    }
+    hooks.insert(
+        "SessionStart".to_string(),
+        json!([{ "matcher": "clear", "hooks": on_clear }]),
+    );
     json!({ "hooks": hooks })
 }
 
 /// Write the settings file for a session and return its path (for `--settings`).
-pub fn write_settings(session_id: &str) -> std::io::Result<PathBuf> {
+pub fn write_settings(session_id: &str, bare: bool) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(status_dir())?;
     let path = settings_file(session_id);
     std::fs::write(
         &path,
-        serde_json::to_string_pretty(&settings_json(session_id))?,
+        serde_json::to_string_pretty(&settings_json(session_id, bare))?,
     )?;
     Ok(path)
 }
 
-/// Latest hook event reported for the session, if any.
-pub fn read_event(session_id: &str) -> Option<HookEvent> {
-    let bytes = std::fs::read(status_file(session_id)).ok()?;
-    parse_event(&bytes)
+pub fn write_system_prompt(session_id: &str, text: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(status_dir())?;
+    let path = system_prompt_file(session_id);
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+pub fn read_event(session_id: &str) -> Option<(HookEvent, SystemTime)> {
+    let path = status_file(session_id);
+    let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    Some((parse_event(&bytes)?, at))
 }
 
 /// Windows PowerShell's `>` writes UTF-16: keep printable ASCII only.
@@ -80,6 +123,8 @@ fn parse_event(bytes: &[u8]) -> Option<HookEvent> {
 pub fn cleanup(session_id: &str) {
     let _ = std::fs::remove_file(status_file(session_id));
     let _ = std::fs::remove_file(settings_file(session_id));
+    let _ = std::fs::remove_file(system_prompt_file(session_id));
+    let _ = std::fs::remove_file(cleared_file(session_id));
 }
 
 #[cfg(test)]
@@ -99,7 +144,11 @@ mod tests {
 
     #[test]
     fn settings_register_all_three_hooks() {
-        let v = settings_json("abc");
+        let v = settings_json("abc", false);
+        let on_clear = &v["hooks"]["SessionStart"][0];
+        assert_eq!(on_clear["matcher"], "clear");
+        assert_eq!(on_clear["hooks"].as_array().map(Vec::len), Some(1));
+        assert_eq!(on_clear["hooks"][0]["command"], CLEAR_HOOK);
         for ev in HookEvent::ALL {
             let cmd = v["hooks"][ev.name()][0]["hooks"][0]["command"]
                 .as_str()
@@ -108,5 +157,12 @@ mod tests {
             assert!(cmd.contains("abc.status"));
             assert!(!cmd.contains('\\'));
         }
+    }
+
+    #[test]
+    fn bare_sessions_also_mark_the_transcript_started_by_clear() {
+        let start = &settings_json("abc", true)["hooks"]["SessionStart"][0];
+        assert_eq!(start["matcher"], "clear");
+        assert_eq!(start["hooks"][1]["command"], BARE_HOOK);
     }
 }

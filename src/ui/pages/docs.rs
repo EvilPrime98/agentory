@@ -1,26 +1,26 @@
-//! Docs page: the project's `docs/**/*.md` files, each deletable or the start of an agent session.
-
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
 
 use super::skills::{card, icon_button, muted_note, row_base};
 use crate::i18n::{t, t_args};
+use crate::model::Folder;
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::sessions;
+use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::{theme, toast};
 
-struct Doc {
-    /// Path relative to `docs/`, with `/` separators.
-    rel: String,
+pub(super) struct Doc {
+    /// Path relative to the scanned folder, with `/` separators.
+    pub(super) rel: String,
     /// The first `# heading`, when the file has one.
-    title: Option<String>,
+    pub(super) title: Option<String>,
 }
 
 /// What the last scan found.
@@ -30,17 +30,16 @@ enum Scan {
 }
 
 pub struct DocsPage {
+    scrollbar: Scrollbar,
     stores: Stores,
     project_id: String,
+    folder: String,
     scan: Scan,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<Navigate> for DocsPage {}
 impl EventEmitter<GoBack> for DocsPage {}
-
-fn docs_dir(root: &Path) -> PathBuf {
-    root.join("docs")
-}
 
 /// First level-1 heading outside code fences.
 fn first_heading(text: &str) -> Option<String> {
@@ -92,23 +91,104 @@ fn collect(dir: &Path, base: &Path, out: &mut Vec<Doc>) {
     }
 }
 
-fn scan(root: &Path) -> Scan {
-    let dir = docs_dir(root);
+/// The `*.md` files under `dir`, sorted by path; `None` when `dir` is not a folder.
+pub(super) fn scan_dir(dir: &Path) -> Option<Vec<Doc>> {
     if !dir.is_dir() {
-        return Scan::NoFolder;
+        return None;
     }
     let mut docs = Vec::new();
-    collect(&dir, &dir, &mut docs);
+    collect(dir, dir, &mut docs);
     docs.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Scan::Docs(docs)
+    Some(docs)
+}
+
+/// Asks, then moves `path` to the trash and calls `done` either way; a failure toasts `failed_key`.
+pub(super) fn confirm_trash(
+    cx: &mut gpui::App,
+    path: PathBuf,
+    rel: String,
+    options: ConfirmOptions,
+    failed_key: &'static str,
+    done: impl FnOnce(&mut gpui::App) + 'static,
+) {
+    confirm::ask(cx, options, move |answer, _, cx| {
+        if answer != Some(true) {
+            return;
+        }
+        if let Err(e) = trash::delete(&path) {
+            tracing::error!("could not trash {}: {e}", path.display());
+            toast::error(
+                cx,
+                t_args(failed_key, &[("rel", &rel), ("error", &e.to_string())]),
+            );
+        }
+        done(cx);
+    });
+}
+
+pub(super) fn md_row(
+    index: usize,
+    kind: &str,
+    doc: &Doc,
+    view: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    work: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    delete: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    row_base(index)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(theme::text())
+                        .child(doc.rel.clone()),
+                )
+                .when_some(doc.title.clone(), |s, t| {
+                    s.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(theme::text_muted())
+                            .child(t),
+                    )
+                }),
+        )
+        .child(icon_button(
+            SharedString::from(format!("view-{kind}-{}", doc.rel)),
+            Icon::Eye,
+            view,
+        ))
+        .child(icon_button(
+            SharedString::from(format!("work-{kind}-{}", doc.rel)),
+            Icon::Play,
+            work,
+        ))
+        .child(icon_button(
+            SharedString::from(format!("rm-{kind}-{}", doc.rel)),
+            Icon::Trash,
+            delete,
+        ))
+        .into_any_element()
 }
 
 impl DocsPage {
     pub fn new(stores: Stores, project_id: String, cx: &mut Context<Self>) -> Self {
+        let subs = vec![
+            cx.observe(&stores.prefs, |this, _, cx| this.follow_folder(cx)),
+            cx.observe(&stores.projects, |this, _, cx| this.follow_folder(cx)),
+        ];
         let mut this = Self {
+            scrollbar: Scrollbar::new(),
             stores,
             project_id,
+            folder: String::new(),
             scan: Scan::NoFolder,
+            _subs: subs,
         };
         this.rescan(cx);
         this
@@ -122,16 +202,29 @@ impl DocsPage {
             .map(|p| p.path.clone())
     }
 
+    fn configured_folder(&self, cx: &Context<Self>) -> String {
+        self.stores.folder(&self.project_id, Folder::Docs, cx)
+    }
+
+    fn follow_folder(&mut self, cx: &mut Context<Self>) {
+        if self.configured_folder(cx) != self.folder {
+            self.rescan(cx);
+        }
+    }
+
     fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.folder = self.configured_folder(cx);
         self.scan = self
             .project_root(cx)
-            .map_or(Scan::NoFolder, |root| scan(&root));
+            .and_then(|root| scan_dir(&root.join(&self.folder)))
+            .map_or(Scan::NoFolder, Scan::Docs);
         cx.notify();
     }
 
     fn start_working(&self, rel: &str, cx: &mut Context<Self>) {
-        let mut input = format!("@docs/{rel} ");
-        if self.stores.prefs.read(cx).prefs.send_doc_prompt {
+        let prefs = &self.stores.prefs.read(cx).prefs;
+        let mut input = prefs.doc_prompt_for(&format!("{}/{rel}", self.folder));
+        if prefs.send_doc_prompt {
             // Enter, so the prefilled mention is submitted.
             input.push('\r');
         }
@@ -143,27 +236,14 @@ impl DocsPage {
         let Some(root) = self.project_root(cx) else {
             return;
         };
-        let path = docs_dir(&root).join(&rel);
+        let path = root.join(&self.folder).join(&rel);
         let options = ConfirmOptions::new(
             t("docs.delete.title"),
-            t_args("docs.delete.body", &[("rel", &rel)]),
+            t_args("docs.delete.body", &[("dir", &self.folder), ("rel", &rel)]),
         )
         .labels(t("common.delete"), t("common.cancel"));
         let page = cx.entity();
-        confirm::ask(cx, options, move |answer, _, cx| {
-            if answer != Some(true) {
-                return;
-            }
-            if let Err(e) = trash::delete(&path) {
-                tracing::error!("could not trash {}: {e}", path.display());
-                toast::error(
-                    cx,
-                    t_args(
-                        "docs.delete.failed",
-                        &[("rel", &rel), ("error", &e.to_string())],
-                    ),
-                );
-            }
+        confirm_trash(cx, path, rel, options, "docs.delete.failed", move |cx| {
             page.update(cx, |this, cx| this.rescan(cx));
         });
     }
@@ -174,110 +254,97 @@ impl Render for DocsPage {
         let (count, body): (Option<usize>, Vec<AnyElement>) = match &self.scan {
             Scan::NoFolder => (
                 None,
-                vec![muted_note(t("docs.no_folder").into()).into_any_element()],
+                vec![
+                    muted_note(t_args("docs.no_folder", &[("dir", &self.folder)]).into())
+                        .into_any_element(),
+                ],
             ),
             Scan::Docs(docs) if docs.is_empty() => (
                 Some(0),
-                vec![muted_note(t("docs.no_files").into()).into_any_element()],
+                vec![
+                    muted_note(t_args("docs.no_files", &[("dir", &self.folder)]).into())
+                        .into_any_element(),
+                ],
             ),
             Scan::Docs(docs) => (
                 Some(docs.len()),
                 docs.iter()
                     .enumerate()
                     .map(|(i, doc)| {
-                        let (work_rel, del_rel) = (doc.rel.clone(), doc.rel.clone());
-                        row_base(i)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(13.0))
-                                            .text_color(theme::text())
-                                            .child(doc.rel.clone()),
-                                    )
-                                    .when_some(doc.title.clone(), |s, t| {
-                                        s.child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(11.0))
-                                                .text_color(theme::text_muted())
-                                                .child(t),
-                                        )
-                                    }),
-                            )
-                            .child(icon_button(
-                                SharedString::from(format!("work-doc-{}", doc.rel)),
-                                Icon::Play,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.start_working(&work_rel, cx)
-                                }),
-                            ))
-                            .child(icon_button(
-                                SharedString::from(format!("rm-doc-{}", doc.rel)),
-                                Icon::Trash,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.confirm_delete(del_rel.clone(), cx)
-                                }),
-                            ))
-                            .into_any_element()
+                        let (work_rel, del_rel, view_rel) =
+                            (doc.rel.clone(), doc.rel.clone(), doc.rel.clone());
+                        md_row(
+                            i,
+                            "doc",
+                            doc,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.emit(Navigate(Route::DocPreview(
+                                    this.project_id.clone(),
+                                    format!("{}/{view_rel}", this.folder),
+                                )))
+                            }),
+                            cx.listener(move |this, _, _, cx| this.start_working(&work_rel, cx)),
+                            cx.listener(move |this, _, _, cx| {
+                                this.confirm_delete(del_rel.clone(), cx)
+                            }),
+                        )
                     })
                     .collect(),
             ),
         };
 
-        div()
-            .id("docs-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            .items_center()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .max_w(px(1100.0))
-                    .p(px(24.0))
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(20.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(t("docs.title")),
-                            )
-                            .child(
-                                div()
-                                    .id("docs-refresh")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(26.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme::hover()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx)))
-                                    .child(icon(Icon::Refresh, px(15.0)).text_color(theme::text())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .child(card(&t("docs.card.files"), count, None, body)),
-                    ),
-            )
+        self.scrollbar.overlay(
+            div()
+                .id("docs-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .max_w(px(1100.0))
+                        .p(px(24.0))
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(20.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(t("docs.title")),
+                                )
+                                .child(
+                                    div()
+                                        .id("docs-refresh")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(26.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(theme::hover()))
+                                        .on_click(cx.listener(|this, _, _, cx| this.rescan(cx)))
+                                        .child(
+                                            icon(Icon::Refresh, px(15.0)).text_color(theme::text()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .child(card(&t("docs.card.files"), count, None, body)),
+                        ),
+                ),
+        )
     }
 }
 

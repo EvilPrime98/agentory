@@ -8,18 +8,38 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{ScrollDelta, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled, px};
+use gpui::{
+    IntoElement, ParentElement, ScrollDelta, ScrollHandle, ScrollWheelEvent,
+    StatefulInteractiveElement, Styled, div, px,
+};
+
+use crate::ui::components::scrollbar::Scrollbar;
+use crate::ui::theme;
 
 /// Fraction of the remaining distance covered each frame.
 const DECAY: f32 = 0.18;
+const FRAME_PAD: f32 = 12.0;
 /// Distance (px) under which the animation snaps to its target.
 const SETTLE: f32 = 0.5;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SmoothScroll {
     handle: ScrollHandle,
     /// Target scroll offset (<= 0, like `ScrollHandle::offset`).
     target: Rc<Cell<f32>>,
+    bar: Scrollbar,
+}
+
+impl Default for SmoothScroll {
+    fn default() -> Self {
+        let handle = ScrollHandle::new();
+        let target = Rc::new(Cell::new(0.0));
+        Self {
+            bar: Scrollbar::linked(handle.clone(), target.clone()),
+            handle,
+            target,
+        }
+    }
 }
 
 impl SmoothScroll {
@@ -44,6 +64,47 @@ impl SmoothScroll {
                     cx.notify(view);
                 }
             })
+    }
+
+    pub fn pinned<E>(&self, el: E, window: &mut gpui::Window) -> gpui::Div
+    where
+        E: StatefulInteractiveElement + Styled + IntoElement,
+    {
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                self.attach(el, window)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0(),
+            )
+            .children(self.bar.bar())
+    }
+
+    pub fn framed<E>(&self, el: E, window: &mut gpui::Window) -> gpui::Div
+    where
+        E: StatefulInteractiveElement + Styled + IntoElement,
+    {
+        let list = self.attach(el.pr(px(10.0)), window);
+        let thumb = self
+            .bar
+            .bar()
+            .map(|b| b.top(px(FRAME_PAD)).bottom(px(FRAME_PAD)).right(px(4.0)));
+        div()
+            .relative()
+            .p(px(FRAME_PAD))
+            .rounded(px(10.0))
+            .bg(theme::bg_panel())
+            .border_1()
+            .border_color(theme::border_subtle())
+            .overflow_hidden()
+            .child(list)
+            .children(thumb)
     }
 
     /// Advance the animation one frame, requesting another until it settles.

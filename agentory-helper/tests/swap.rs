@@ -3,16 +3,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::{fs, process};
 
+/// How deep the test exe sits under the profile folder, which holds `examples/`, differs between
+/// Cargo versions.
 fn fake_app() -> PathBuf {
-    // The test exe's depth under target/ differs between Cargo's old (`deps/`) and
-    // new (`build/<pkg>/<hash>/out/`) layouts, so search upward for the example.
-    let exe = format!("fake_app{}", std::env::consts::EXE_SUFFIX);
-    std::env::current_exe()
-        .unwrap()
-        .ancestors()
-        .map(|dir| dir.join("examples").join(&exe))
-        .find(|candidate| candidate.is_file())
-        .expect("fake_app example not found above the test exe")
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("fake_app{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .map(|dir| dir.join("examples").join(&name))
+        .find(|p| p.is_file())
+        .expect("the fake_app example is built with the tests")
 }
 
 fn setup(name: &str) -> (Layout, PathBuf) {
@@ -37,16 +36,20 @@ fn run(name: &str, mode: &str) -> (Layout, Outcome) {
 }
 
 fn cleanup(layout: &Layout) {
-    let name = format!("fake_app{}", std::env::consts::EXE_SUFFIX);
+    let root = layout.ready.parent().unwrap();
     let _ = if cfg!(windows) {
-        // The helper's relaunched copies are named active/known-good, so kill by that too.
-        process::Command::new("taskkill")
-            .args(["/F", "/FI", "IMAGENAME eq active.exe"])
+        let script = format!(
+            "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -like '{}\\*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
+            root.display()
+        );
+        process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
             .output()
     } else {
+        let name = format!("fake_app{}", std::env::consts::EXE_SUFFIX);
         process::Command::new("pkill").args(["-f", &name]).output()
     };
-    let _ = fs::remove_dir_all(layout.ready.parent().unwrap());
+    let _ = fs::remove_dir_all(root);
 }
 
 // The scenarios share FAKE_* env vars, so they run in one test.

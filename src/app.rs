@@ -6,24 +6,40 @@ use std::time::{Duration, Instant};
 use gpui::{
     Animation, AnimationExt as _, AnyView, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, actions, div, prelude::*, px,
+    Window, actions, deferred, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use crate::i18n::{t, t_n};
+use crate::model::GLOBAL_ID;
 use crate::platform::pty;
 use crate::route::{GoBack, History, Navigate, Route, window_title};
 use crate::runtime;
+use crate::state::orchestrator::Show;
+use crate::state::prefs::Prefs;
 use crate::state::{Stores, sessions};
 use crate::ui::app_loader::app_loader;
+use crate::ui::command_editor::{self, CommandEditor};
 use crate::ui::confirm::{self, ConfirmHost, ConfirmOptions};
+use crate::ui::idea_capture::{self, IdeaCapture};
+use crate::ui::orchestrator_panel::OrchestratorPanel;
+use crate::ui::pages::claude_settings::ClaudeSettingsPage;
+use crate::ui::pages::context::ContextPage;
+use crate::ui::pages::doc_preview::DocPreviewPage;
 use crate::ui::pages::docs::DocsPage;
+use crate::ui::pages::git::GitPage;
+use crate::ui::pages::github::GithubPage;
+use crate::ui::pages::graphify::GraphifyPage;
+use crate::ui::pages::office::OfficePage;
 use crate::ui::pages::review::ReviewPage;
+use crate::ui::pages::session_history::SessionHistoryPage;
 use crate::ui::pages::sessions::SessionsPage;
 use crate::ui::pages::settings::SettingsPage;
 use crate::ui::pages::skill_editor::SkillEditorPage;
 use crate::ui::pages::skills::SkillsPage;
+use crate::ui::pages::workflows::WorkflowsPage;
+use crate::ui::project_rename::{self, ProjectRename};
 use crate::ui::shell::header::header;
-use crate::ui::shell::sidebar::Sidebar;
+use crate::ui::shell::sidebar::{Sidebar, SidebarHandle};
 use crate::ui::shell::usage_pill::UsagePill;
 use crate::ui::theme;
 use crate::ui::toast::{self, ToastHost};
@@ -36,20 +52,35 @@ actions!(
         OpenSkills,
         RequestClose,
         OpenTerminal,
+        NewSession,
         NextSession,
-        PrevSession
+        PrevSession,
+        ToggleMicrophone,
+        CaptureIdea,
+        ToggleOrchestrator
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
+/// Replaces every key binding with the ones the prefs ask for, so it also serves a live rebind.
+pub fn bind_keys(cx: &mut App, prefs: &Prefs) {
+    cx.clear_key_bindings();
+    crate::ui::confirm::bind_keys(cx);
+    let combo = |key: &str| {
+        let a = crate::shortcuts::action(key).expect("known shortcut");
+        prefs.effective_shortcut(a)
+    };
     // Only combos a terminal does not need: everything else goes to the PTY.
     cx.bind_keys([
-        gpui::KeyBinding::new("f11", ToggleFullscreen, None),
-        gpui::KeyBinding::new("ctrl-alt-b", ToggleSidebar, None),
-        gpui::KeyBinding::new("ctrl-alt-s", OpenSkills, None),
-        gpui::KeyBinding::new("ctrl-alt-t", OpenTerminal, None),
-        gpui::KeyBinding::new("ctrl-tab", NextSession, None),
-        gpui::KeyBinding::new("ctrl-shift-tab", PrevSession, None),
+        gpui::KeyBinding::new(&combo("shortcut-new-session"), NewSession, None),
+        gpui::KeyBinding::new(&combo("shortcut-toggle-fullscreen"), ToggleFullscreen, None),
+        gpui::KeyBinding::new(&combo("shortcut-toggle-sidebar"), ToggleSidebar, None),
+        gpui::KeyBinding::new(&combo("shortcut-open-skills"), OpenSkills, None),
+        gpui::KeyBinding::new(&combo("shortcut-open-terminal"), OpenTerminal, None),
+        gpui::KeyBinding::new(&combo("shortcut-toggle-microphone"), ToggleMicrophone, None),
+        gpui::KeyBinding::new(&combo("shortcut-next-session"), NextSession, None),
+        gpui::KeyBinding::new(&combo("shortcut-prev-session"), PrevSession, None),
+        gpui::KeyBinding::new(&combo("shortcut-capture-idea"), CaptureIdea, None),
+        gpui::KeyBinding::new(&combo("shortcut-orchestrator"), ToggleOrchestrator, None),
         #[cfg(target_os = "macos")]
         gpui::KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
     ]);
@@ -59,10 +90,19 @@ pub fn bind_keys(cx: &mut App) {
 enum Page {
     Sessions(Entity<SessionsPage>),
     Settings(Entity<SettingsPage>),
+    ClaudeSettings(Entity<ClaudeSettingsPage>),
     Skills(Entity<SkillsPage>),
     Docs(Entity<DocsPage>),
+    DocPreview(Entity<DocPreviewPage>),
+    Git(Entity<GitPage>),
+    Github(Entity<GithubPage>),
+    SessionHistory(Entity<SessionHistoryPage>),
+    Context(Entity<ContextPage>),
     SkillEditor(Entity<SkillEditorPage>),
     Review(Entity<ReviewPage>),
+    Workflows(Entity<WorkflowsPage>),
+    Graphify(Entity<GraphifyPage>),
+    Office(Entity<OfficePage>),
 }
 
 const PANEL_OPEN: Duration = Duration::from_millis(220);
@@ -144,9 +184,15 @@ pub struct AppRoot {
     usage_pill: Entity<UsagePill>,
     toasts: Entity<ToastHost>,
     confirm: Entity<ConfirmHost>,
+    command_editor: Entity<CommandEditor>,
+    project_rename: Entity<ProjectRename>,
+    idea_capture: Entity<IdeaCapture>,
+    orchestrator_panel: Entity<OrchestratorPanel>,
     page: Page,
     _page_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
+    /// Combos currently bound, to rebind only when a shortcut pref changed.
+    bound_shortcuts: Vec<String>,
     /// The startup checks are still running: show the AppLoader.
     loading: bool,
     /// Dev aid: `AGENTORY_OPEN=settings` opens a page once startup finishes.
@@ -168,21 +214,61 @@ impl AppRoot {
         let stores = Stores::new(cx);
         let toasts = toast::init(cx);
         let confirm = confirm::init(cx);
+        let command_editor = command_editor::init(cx);
+        let project_rename = project_rename::init(cx);
+        let idea_capture = idea_capture::init(cx);
         cx.set_global(stores.clone());
+        crate::state::dispatch::watch(stores.clone(), cx);
 
         let sidebar = cx.new(|cx| Sidebar::new(stores.clone(), cx));
+        cx.set_global(SidebarHandle(sidebar.clone()));
         let usage_pill = cx.new(|cx| UsagePill::new(stores.clone(), cx));
         let sessions_store = stores.sessions.clone();
+        let orchestrator = stores.orchestrator.clone();
+        let bound_shortcuts = stores.prefs.read(cx).prefs.effective_shortcuts();
+        let orchestrator_panel = cx.new(|cx| OrchestratorPanel::new(stores.clone(), cx));
         let subs = vec![
             cx.subscribe_in(&sidebar, window, |this, _, ev: &Navigate, window, cx| {
                 this.navigate(ev.0.clone(), window, cx)
             }),
-            cx.observe(&stores.prefs, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &stores.orchestrator,
+                window,
+                |this, _, ev: &Show, window, cx| this.navigate(ev.0.clone(), window, cx),
+            ),
+            cx.observe(&stores.prefs, |this, prefs, cx| {
+                let prefs = prefs.read(cx).prefs.clone();
+                let bound = prefs.effective_shortcuts();
+                if bound != this.bound_shortcuts {
+                    this.bound_shortcuts = bound;
+                    bind_keys(cx, &prefs);
+                }
+                cx.notify()
+            }),
+            // With the System theme, an OS light/dark switch flips the palette live.
+            window.observe_window_appearance({
+                let prefs = stores.prefs.clone();
+                move |_, cx| {
+                    let pref = prefs.read(cx).prefs.theme;
+                    if pref == crate::ui::theme::ThemePref::System {
+                        crate::ui::theme::apply(pref, cx);
+                    }
+                }
+            }),
             // The skills store follows the selected project; a Skills page whose project is gone
             // has nothing left to show.
             cx.observe_in(&stores.projects, window, |this, _, window, cx| {
                 this.sync_skills_project(cx);
-                if let Route::Skills(id) | Route::Docs(id) = this.history.current()
+                if let Route::Skills(id)
+                | Route::Docs(id)
+                | Route::DocPreview(id, _)
+                | Route::Git(id)
+                | Route::Github(id)
+                | Route::Workflows(id)
+                | Route::Graphify(id)
+                | Route::Office(id)
+                | Route::SessionHistory(id)
+                | Route::Context(id, _) = this.history.current()
                     && this.stores.projects.read(cx).get(id).is_none()
                 {
                     this.history.back_or_home();
@@ -197,6 +283,7 @@ impl AppRoot {
             }),
             // Child processes must not outlive the app.
             cx.on_app_quit(move |_, cx| {
+                orchestrator.update(cx, |o, cx| o.shutdown(cx));
                 sessions_store.update(cx, |s, cx| s.kill_all(cx));
                 async {}
             }),
@@ -209,9 +296,14 @@ impl AppRoot {
             usage_pill,
             toasts,
             confirm,
+            command_editor,
+            project_rename,
+            idea_capture,
+            orchestrator_panel,
             page: Page::Sessions(cx.new(|cx| SessionsPage::new(cx.global::<Stores>().clone(), cx))),
             _page_subs: Vec::new(),
             _subs: subs,
+            bound_shortcuts,
             loading: true,
             pending_route: dev_route(),
             focus,
@@ -262,7 +354,7 @@ impl AppRoot {
                     Some(path) => tracing::info!("claude: {}", path.display()),
                     None => {
                         tracing::warn!("claude was not found on PATH");
-                        toast::error(cx, t("app.claude_missing"));
+                        toast::invalid(cx, t("app.claude_missing"));
                     }
                 }
                 // Dev aid: start a session in the selected project right away.
@@ -363,6 +455,10 @@ impl AppRoot {
     fn route_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_window_title(window);
         let route = self.history.current().clone();
+        let on_sessions = route == Route::Sessions;
+        self.stores
+            .sessions
+            .update(cx, |s, _| s.page_visible = on_sessions);
         self.sidebar.update(cx, |s, cx| s.set_route(route, cx));
         self.build_page(window, cx);
         cx.notify();
@@ -401,6 +497,12 @@ impl AppRoot {
                 ));
                 Page::Settings(page)
             }
+            Route::ClaudeSettings => {
+                self.stores
+                    .projects
+                    .update(cx, |p, cx| p.select(GLOBAL_ID, cx));
+                Page::ClaudeSettings(cx.new(ClaudeSettingsPage::new))
+            }
             Route::Skills(id) => {
                 self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
                 self.sync_skills_project(cx);
@@ -433,6 +535,78 @@ impl AppRoot {
                 ));
                 Page::Docs(page)
             }
+            Route::DocPreview(id, rel) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| DocPreviewPage::new(self.stores.clone(), id, rel, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
+                ));
+                Page::DocPreview(page)
+            }
+            Route::Git(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| GitPage::new(self.stores.clone(), id, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
+                ));
+                Page::Git(page)
+            }
+            Route::Github(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| GithubPage::new(self.stores.clone(), id, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
+                ));
+                Page::Github(page)
+            }
+            Route::SessionHistory(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page =
+                    cx.new(|cx| SessionHistoryPage::new(self.stores.clone(), id, window, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
+                ));
+                Page::SessionHistory(page)
+            }
+            Route::Context(id, session_id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page =
+                    cx.new(|cx| ContextPage::new(self.stores.clone(), id, session_id, window, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
+                ));
+                Page::Context(page)
+            }
             Route::SkillEditor(id, name) => {
                 self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
                 self.sync_skills_project(cx);
@@ -443,6 +617,41 @@ impl AppRoot {
                     |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
                 ));
                 Page::SkillEditor(page)
+            }
+            Route::Workflows(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| WorkflowsPage::new(self.stores.clone(), id, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
+                ));
+                Page::Workflows(page)
+            }
+            Route::Graphify(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| GraphifyPage::new(self.stores.clone(), id, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                Page::Graphify(page)
+            }
+            Route::Office(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| OfficePage::new(self.stores.clone(), id, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                Page::Office(page)
             }
             Route::Review(id) => {
                 let page = cx.new(|cx| ReviewPage::new(self.stores.clone(), id, cx));
@@ -459,6 +668,16 @@ impl AppRoot {
                 Page::Review(page)
             }
         };
+    }
+
+    fn current_project(&self, cx: &App) -> Option<String> {
+        let projects = self.stores.projects.read(cx);
+        let on_screen = matches!(self.history.current(), Route::Sessions)
+            .then(|| self.stores.sessions.read(cx).active_session())
+            .flatten()
+            .map(|s| &s.project_id)
+            .filter(|id| projects.get(id).is_some());
+        on_screen.or(projects.selected.as_ref()).cloned()
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -533,10 +752,19 @@ impl Render for AppRoot {
         let content = match &self.page {
             Page::Sessions(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Settings(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::ClaudeSettings(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Skills(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Docs(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::DocPreview(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Git(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Github(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::SessionHistory(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Context(page) => AnyView::from(page.clone()).into_any_element(),
             Page::SkillEditor(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Review(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Workflows(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Graphify(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Office(page) => AnyView::from(page.clone()).into_any_element(),
         };
 
         div()
@@ -558,6 +786,32 @@ impl Render for AppRoot {
                     this.navigate(Route::Sessions, window, cx);
                     sessions::begin_shell(&id, None, sessions::ShellDir::Project, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+                let Some(id) = this.current_project(cx) else {
+                    return;
+                };
+                this.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                this.navigate(Route::Sessions, window, cx);
+                sessions::begin_new(&id, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMicrophone, _, cx| {
+                if !matches!(this.history.current(), Route::Sessions) {
+                    return;
+                }
+                let active = this.stores.sessions.read(cx).active.clone();
+                if let Some(id) = active {
+                    this.stores.speech.update(cx, |s, cx| s.toggle(&id, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleOrchestrator, _, cx| {
+                this.stores
+                    .orchestrator
+                    .update(cx, |o, cx| o.toggle_mic(cx));
+            }))
+            .on_action(cx.listener(|this, _: &CaptureIdea, window, cx| {
+                let project = this.current_project(cx).unwrap_or_else(|| GLOBAL_ID.into());
+                idea_capture::open(&project, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextSession, _, cx| {
                 this.stores.sessions.update(cx, |s, cx| s.cycle(true, cx));
@@ -592,9 +846,32 @@ impl Render for AppRoot {
                     .flex_1()
                     .min_h_0()
                     .children(self.sidebar_panel(!prefs.sidebar_collapsed))
-                    .child(content),
+                    .children(
+                        (!prefs.sidebar_collapsed
+                            || self.sidebar_anim.filter(PanelAnim::running).is_some())
+                        .then(|| {
+                            deferred(div().relative().flex_none().w(px(0.0)).h_full().child(
+                                div().absolute().top_0().bottom_0().left_0().w(px(12.0)).bg(
+                                    linear_gradient(
+                                        90.0,
+                                        linear_color_stop(theme::sidebar_shadow(), 0.0),
+                                        linear_color_stop(gpui::transparent_black(), 1.0),
+                                    ),
+                                ),
+                            ))
+                        }),
+                    )
+                    .child(content)
+                    .children(
+                        prefs
+                            .voice_orchestrator
+                            .then(|| self.orchestrator_panel.clone()),
+                    ),
             )
             .child(self.toasts.clone())
+            .child(self.command_editor.clone())
+            .child(self.project_rename.clone())
+            .child(self.idea_capture.clone())
             .child(self.confirm.clone())
             .when(self.loading, |s| {
                 s.child(app_loader(t("app.checking_tools")))
@@ -602,10 +879,10 @@ impl Render for AppRoot {
     }
 }
 
-/// Dev aid: `AGENTORY_OPEN=settings|sessions`.
 fn dev_route() -> Option<Route> {
     match std::env::var("AGENTORY_OPEN").ok()?.as_str() {
         "settings" => Some(Route::Settings),
+        "claude-settings" => Some(Route::ClaudeSettings),
         "sessions" => Some(Route::Sessions),
         _ => None,
     }

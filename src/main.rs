@@ -4,12 +4,17 @@
 mod app;
 mod assets;
 mod backend;
+mod cli;
+mod control;
 mod i18n;
 mod model;
 mod platform;
+mod registry;
 mod route;
 mod runtime;
 mod selfbuild;
+mod shortcuts;
+mod speech;
 mod state;
 mod ui;
 
@@ -35,6 +40,10 @@ fn smoke_secs() -> Option<u64> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::run(&args) {
+        std::process::exit(code);
+    }
     // Held until `main` returns so buffered log lines are flushed.
     let _log_guard = platform::logging::init();
     let smoke = smoke_secs();
@@ -43,7 +52,7 @@ fn main() {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             theme::register_fonts(cx);
-            app::bind_keys(cx);
+            app::bind_keys(cx, &state::prefs::Prefs::load());
 
             // Closing the last window quits (dropping the root kills the PTY children).
             cx.on_window_closed(|cx, _| {
@@ -71,6 +80,15 @@ fn main() {
             cx.open_window(options, |window, cx| cx.new(|cx| AppRoot::new(window, cx)))
                 .unwrap();
             cx.activate(true);
+            platform::notify::init(cx, |id, cx| {
+                cx.activate(true);
+                if let Some(window) = cx.windows().first().copied() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        state::sessions::reveal(id, window, cx)
+                    });
+                }
+            });
 
             if let Some(secs) = smoke {
                 cx.spawn(async move |cx| {

@@ -1,8 +1,18 @@
 //! Plain async functions over the outside world (`git`, the built-in `spm`). Call them only through
 //! `runtime::run`.
 
+pub mod claude_settings;
+pub mod completions;
+pub mod context;
+pub mod gh;
 pub mod git;
+pub mod graphify;
+pub mod scripts;
 pub mod spm;
+pub mod summary;
+pub mod tasks;
+pub mod transcripts;
+pub mod workflow;
 
 use std::path::Path;
 use std::process::Stdio;

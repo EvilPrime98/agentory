@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuses a commit while any file in the tree, staged or not, is unformatted.
+exec sh scripts/check.sh fmt

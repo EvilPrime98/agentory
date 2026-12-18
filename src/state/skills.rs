@@ -1,5 +1,6 @@
 //! Skills of the selected project, through the built-in `spm`: read from disk, mutate through `backend::spm`.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -29,6 +30,7 @@ pub struct SkillsStore {
     pub searching: bool,
     /// What is running right now (`"Installing foo…"`); mutations are serialized.
     pub busy: Option<SharedString>,
+    pub outdated: BTreeSet<String>,
     pub revision: u64,
     /// Bumped when the project changes so a stale response is dropped.
     generation: u64,
@@ -44,6 +46,7 @@ impl SkillsStore {
         self.generation += 1;
         self.snapshot = Snapshot::default();
         self.doctor = None;
+        self.outdated.clear();
         self.available.clear();
         self.available_error = None;
         self.hits.clear();
@@ -58,6 +61,33 @@ impl SkillsStore {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.reload_snapshot(cx);
         self.refresh_available(cx);
+        self.refresh_outdated(cx);
+    }
+
+    fn refresh_outdated(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.project.clone() else {
+            return;
+        };
+        if !dir.join("spm.json").is_file() {
+            return;
+        }
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = runtime::run(async move { spm::outdated_skills(&dir).await }).await;
+            this.update(cx, |s, cx| {
+                if s.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(list) => s.outdated = list.into_iter().collect(),
+                    Err(e) => tracing::warn!("update check failed: {e}"),
+                }
+                s.revision += 1;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The repo pool listing, only for projects that have an `spm.json`.
@@ -142,6 +172,7 @@ impl SkillsStore {
                     cx.notify();
                     if s.generation == generation {
                         s.reload_snapshot(cx);
+                        s.refresh_outdated(cx);
                         if refetch_available {
                             s.refresh_available(cx);
                         }
@@ -174,6 +205,24 @@ impl SkillsStore {
         };
         self.mutate(label, false, cx, move |dir| async move {
             spm::init(&dir, None, isolate).await
+        });
+    }
+
+    pub fn set_skill_enabled(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
+        let label = t_args("skills.busy.toggle_skill", &[("name", &name)]);
+        self.mutate(label, false, cx, move |dir| async move {
+            spm::set_skill_enabled(&dir, &name, enabled).await
+        });
+    }
+
+    pub fn set_stop_inheritance(&mut self, stop: bool, cx: &mut Context<Self>) {
+        let label = if stop {
+            t("skills.busy.stop_inheritance")
+        } else {
+            t("skills.busy.allow_inheritance")
+        };
+        self.mutate(label, false, cx, move |dir| async move {
+            spm::set_stop_inheritance(&dir, stop).await
         });
     }
 
@@ -261,6 +310,13 @@ impl SkillsStore {
         });
     }
 
+    pub fn review_install_hit(&mut self, hit: spm::Hit, global: bool, cx: &mut Context<Self>) {
+        let label = t_args("skills.busy.review", &[("name", &hit.id())]);
+        self.prepare(label, cx, move |dir| async move {
+            spm::prepare_install_from_hit(&dir, hit, global).await
+        });
+    }
+
     /// Move a market skill to the newest commit of its repo, after a review.
     pub fn update_latest(&mut self, name: String, cx: &mut Context<Self>) {
         let label = t_args("skills.busy.review", &[("name", &name)]);
@@ -292,6 +348,7 @@ impl SkillsStore {
                     cx.notify();
                     if s.generation == generation {
                         s.reload_snapshot(cx);
+                        s.refresh_outdated(cx);
                     }
                     s.generation == generation
                 })
@@ -301,7 +358,9 @@ impl SkillsStore {
                     tracing::warn!("spm review failed: {e}");
                     cx.update(|cx| toast::error(cx, e));
                 }
-                Ok(Prepared::Done(msg)) if current => cx.update(|cx| toast::success(cx, msg)),
+                Ok(Prepared::Done(msg)) if current => {
+                    cx.update(|cx| toast::success(cx, msg));
+                }
                 Ok(Prepared::Review(review)) if current => {
                     cx.update(|cx| ask_review(cx, this, *review));
                 }
@@ -326,9 +385,23 @@ impl SkillsStore {
         });
     }
 
+    pub fn use_global(&mut self, name: String, cx: &mut Context<Self>) {
+        let label = t_args("skills.busy.use_global", &[("name", &name)]);
+        self.mutate(label, false, cx, move |dir| async move {
+            spm::use_global(&dir, &name).await
+        });
+    }
+
     pub fn update_all(&mut self, cx: &mut Context<Self>) {
         self.mutate(t("skills.busy.update"), false, cx, |dir| async move {
             spm::update(&dir).await
+        });
+    }
+
+    pub fn update_one(&mut self, name: String, cx: &mut Context<Self>) {
+        let label = t_args("skills.busy.update_one", &[("name", &name)]);
+        self.mutate(label, false, cx, move |dir| async move {
+            spm::update_one(&dir, &name).await
         });
     }
 
