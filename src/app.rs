@@ -22,6 +22,7 @@ use crate::ui::command_editor::{self, CommandEditor};
 use crate::ui::confirm::{self, ConfirmHost, ConfirmOptions};
 use crate::ui::idea_capture::{self, IdeaCapture};
 use crate::ui::orchestrator_panel::OrchestratorPanel;
+use crate::ui::pages::accounts::AccountsPage;
 use crate::ui::pages::claude_settings::ClaudeSettingsPage;
 use crate::ui::pages::context::ContextPage;
 use crate::ui::pages::doc_preview::DocPreviewPage;
@@ -96,6 +97,7 @@ enum Page {
     DocPreview(Entity<DocPreviewPage>),
     Git(Entity<GitPage>),
     Github(Entity<GithubPage>),
+    Accounts(Entity<AccountsPage>),
     SessionHistory(Entity<SessionHistoryPage>),
     Context(Entity<ContextPage>),
     SkillEditor(Entity<SkillEditorPage>),
@@ -264,6 +266,7 @@ impl AppRoot {
                 | Route::DocPreview(id, _)
                 | Route::Git(id)
                 | Route::Github(id)
+                | Route::Accounts(id)
                 | Route::Workflows(id)
                 | Route::Graphify(id)
                 | Route::Office(id)
@@ -575,6 +578,16 @@ impl AppRoot {
                 ));
                 Page::Github(page)
             }
+            Route::Accounts(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| AccountsPage::new(self.stores.clone(), id, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                Page::Accounts(page)
+            }
             Route::SessionHistory(id) => {
                 self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
                 let page =
@@ -758,6 +771,7 @@ impl Render for AppRoot {
             Page::DocPreview(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Git(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Github(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Accounts(page) => AnyView::from(page.clone()).into_any_element(),
             Page::SessionHistory(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Context(page) => AnyView::from(page.clone()).into_any_element(),
             Page::SkillEditor(page) => AnyView::from(page.clone()).into_any_element(),

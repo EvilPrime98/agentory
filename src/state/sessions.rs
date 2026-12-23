@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Window};
 
 use crate::app::AppRoot;
+use crate::backend::account;
 use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
 use crate::backend::transcripts;
@@ -17,6 +18,7 @@ use crate::platform::shells::{self, Shell};
 use crate::platform::{notify, status};
 use crate::route::Route;
 use crate::runtime;
+use crate::selfbuild::preflight::augmented_path;
 use crate::selfbuild::upstream;
 use crate::state::Stores;
 use crate::state::focus::{FocusSignal, Item, Waiting};
@@ -130,6 +132,12 @@ impl SessionKind {
     }
 }
 
+#[derive(Clone)]
+enum GhAccount {
+    Untouched,
+    Project(Option<String>),
+}
+
 pub struct Session {
     pub id: String,
     pub kind: SessionKind,
@@ -145,6 +153,7 @@ pub struct Session {
     pub status: SessionStatus,
     applied_event_at: Option<SystemTime>,
     answers_when_asked: Option<u64>,
+    gh_account: GhAccount,
     pub terminal: Entity<Terminal>,
     _exit_sub: Subscription,
     _title_sub: Subscription,
@@ -285,6 +294,13 @@ impl SessionsStore {
         })
     }
 
+    pub fn on_other_account(&self, project_id: &str, login: Option<&str>) -> usize {
+        self.for_project(project_id)
+            .filter(|s| s.status != SessionStatus::Exited)
+            .filter(|s| matches!(&s.gh_account, GhAccount::Project(a) if a.as_deref() != login))
+            .count()
+    }
+
     /// Start a session. `id` is shared with the worktree (if any) so both are easy to correlate.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -369,6 +385,9 @@ impl SessionsStore {
             env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
             env.push(("CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT".into(), "1".into()));
         }
+        if let Some(login) = &project.github_account {
+            env.extend(account::env_blocking(login));
+        }
         let spawned = pty::spawn(SpawnSpec {
             program,
             args,
@@ -418,6 +437,7 @@ impl SessionsStore {
             status: SessionStatus::Starting,
             applied_event_at: None,
             answers_when_asked: None,
+            gh_account: GhAccount::Project(project.github_account.clone()),
             terminal,
             _exit_sub: exit_sub,
             _title_sub: title_sub,
@@ -465,13 +485,34 @@ impl SessionsStore {
         font_size: f32,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let account = GhAccount::Project(project.github_account.clone());
+        self.open_shell(project, shell, cwd, font_size, account, cx)
+    }
+
+    fn open_shell(
+        &mut self,
+        project: &Project,
+        shell: &Shell,
+        cwd: PathBuf,
+        font_size: f32,
+        account: GhAccount,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let id = new_id("t");
         let (rows, cols) = (30, 100);
+        let env = match &account {
+            GhAccount::Project(Some(login)) => account::env_blocking(login),
+            GhAccount::Project(None) => Vec::new(),
+            GhAccount::Untouched => vec![(
+                "PATH".into(),
+                augmented_path().to_string_lossy().into_owned(),
+            )],
+        };
         let spawned = pty::spawn(SpawnSpec {
             program: shell.program.to_string_lossy().into_owned(),
             args: shell.args.clone(),
             cwd: cwd.clone(),
-            env: Vec::new(),
+            env,
             rows,
             cols,
         })
@@ -499,6 +540,7 @@ impl SessionsStore {
             status: SessionStatus::Starting,
             applied_event_at: None,
             answers_when_asked: None,
+            gh_account: account,
             terminal,
             _exit_sub: exit_sub,
             _title_sub: title_sub,
@@ -951,6 +993,42 @@ pub fn begin_shell(project_id: &str, shell: Option<&str>, dir: ShellDir, cx: &mu
     }
 }
 
+/// A terminal running `gh auth login`. It gets no project account, which `gh` would refuse to
+/// sign in over.
+pub fn begin_gh_login(project_id: &str, cx: &mut App) {
+    let stores = cx.global::<Stores>().clone();
+    let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
+        return;
+    };
+    let prefs = stores.prefs.read(cx).prefs.clone();
+    // WSL has its own `gh`, whose accounts the app cannot see.
+    let mut shells = shells::detect();
+    shells.retain(|s| s.id != "wsl");
+    let Some(shell) = shells::pick(&shells, &prefs.last_shell) else {
+        toast::invalid(cx, t("sessions.no_shell"));
+        return;
+    };
+    let result = stores.sessions.update(cx, |s, cx| {
+        let cwd = project.path.clone();
+        s.open_shell(
+            &project,
+            shell,
+            cwd,
+            prefs.terminal_font_size,
+            GhAccount::Untouched,
+            cx,
+        )?;
+        if let Some(id) = s.active.clone() {
+            s.submit(&id, "gh auth login --hostname github.com", cx);
+        }
+        Ok::<_, String>(())
+    });
+    if let Err(e) = result {
+        tracing::error!("could not open a terminal: {e}");
+        toast::error(cx, e);
+    }
+}
+
 pub fn begin_command(
     project_id: &str,
     command: &str,
@@ -1022,6 +1100,7 @@ fn self_project(clone_dir: PathBuf) -> Project {
         hidden_detected: Vec::new(),
         docs_dir: None,
         issues_dir: None,
+        github_account: None,
     }
 }
 

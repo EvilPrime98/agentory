@@ -1899,8 +1899,15 @@ impl GithubPage {
         }
     }
 
-    fn guide(&self, setup: &Setup) -> AnyElement {
+    fn guide(&self, setup: &Setup, cx: &Context<Self>) -> AnyElement {
+        let own_account = self
+            .stores
+            .projects
+            .read(cx)
+            .get(&self.project_id)
+            .is_some_and(|p| p.github_account.is_some());
         let key = match setup {
+            Setup::NotAuthenticated if own_account => "github.guide.account_unavailable",
             Setup::NotInstalled => "github.guide.not_installed",
             Setup::NotAuthenticated => "github.guide.not_authenticated",
             _ => "github.guide.no_remote",
@@ -1923,7 +1930,7 @@ impl Render for GithubPage {
                 .child(self.right_pane(window, cx))
                 .into_any_element(),
             Some(Setup::NoRemote) => self.local_issues_view(cx),
-            Some(other) => self.guide(other),
+            Some(other) => self.guide(other, cx),
         };
         div()
             .flex()

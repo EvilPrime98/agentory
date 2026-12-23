@@ -418,6 +418,7 @@ fn open(page: &str, wanted: Option<&str>, cx: &mut App) -> Res {
         "docs" => Route::Docs(id.clone()),
         "git" => Route::Git(id.clone()),
         "github" => Route::Github(id.clone()),
+        "accounts" => Route::Accounts(id.clone()),
         "history" => Route::SessionHistory(id.clone()),
         "workflows" => Route::Workflows(id.clone()),
         "graphify" => Route::Graphify(id.clone()),

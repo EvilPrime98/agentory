@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use gpui::Context;
 
+use crate::backend::account;
 use crate::backend::scripts::{self, DetectedCommand};
 use crate::model::{CustomCommand, Folder, GLOBAL_ID, Project, new_id};
 use crate::state::prefs;
@@ -78,6 +79,7 @@ impl ProjectsStore {
         for id in ids {
             store.detect(&id);
         }
+        account::register(&store.items);
         store
     }
 
@@ -126,6 +128,7 @@ impl ProjectsStore {
             return;
         }
         self.items = items;
+        account::register(&self.items);
         let ids: Vec<String> = self.items.iter().map(|p| p.id.clone()).collect();
         self.detected.retain(|id, _| ids.contains(id));
         for id in &ids {
@@ -179,6 +182,7 @@ impl ProjectsStore {
     }
 
     fn save(&self) {
+        account::register(&self.items);
         let kept: Vec<&Project> = self
             .items
             .iter()
@@ -327,6 +331,19 @@ impl ProjectsStore {
             return;
         }
         *project.folder_override_mut(folder) = value;
+        self.save();
+        self.revision += 1;
+        cx.notify();
+    }
+
+    pub fn set_github_account(&mut self, id: &str, login: Option<String>, cx: &mut Context<Self>) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if project.is_global() || project.github_account == login {
+            return;
+        }
+        project.github_account = login;
         self.save();
         self.revision += 1;
         cx.notify();

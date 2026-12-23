@@ -1,6 +1,7 @@
 //! Plain async functions over the outside world (`git`, the built-in `spm`). Call them only through
 //! `runtime::run`.
 
+pub mod account;
 pub mod claude_settings;
 pub mod completions;
 pub mod context;
@@ -30,6 +31,7 @@ pub(crate) async fn capture(program: &str, args: &[&str], dir: &Path) -> Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    cmd.envs(account::env_for_call(program, args, dir).await);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let out = cmd

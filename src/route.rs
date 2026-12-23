@@ -2,7 +2,7 @@
 
 use crate::i18n::t;
 
-/// App pages. `Skills`, `Docs`, `Git`, `Github` and `SessionHistory` carry the id of the project it manages; `SkillEditor` the project id and
+/// App pages. `Skills`, `Docs`, `Git`, `Github`, `Accounts` and `SessionHistory` carry the id of the project it manages; `SkillEditor` the project id and
 /// the name of the installed skill being edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -14,6 +14,7 @@ pub enum Route {
     /// Source control of this project id's repo.
     Git(String),
     Github(String),
+    Accounts(String),
     /// Previous Claude Code sessions, opened filtered to this project id.
     SessionHistory(String),
     Context(String, String),
@@ -42,6 +43,7 @@ impl Route {
             Self::Docs(_) => "docs.title",
             Self::Git(_) => "git.title",
             Self::Github(_) => "github.title",
+            Self::Accounts(_) => "accounts.title",
             Self::SessionHistory(_) => "history.title",
             Self::Context(..) => "context.title",
             Self::SkillEditor(..) => "skill_editor.title",
