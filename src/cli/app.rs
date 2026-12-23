@@ -86,7 +86,7 @@ pub enum Command {
     Memory(Edit),
 }
 
-pub const PAGES: [&str; 11] = [
+pub const PAGES: [&str; 12] = [
     "sessions",
     "settings",
     "claude-settings",
@@ -94,6 +94,7 @@ pub const PAGES: [&str; 11] = [
     "docs",
     "git",
     "github",
+    "accounts",
     "history",
     "workflows",
     "graphify",

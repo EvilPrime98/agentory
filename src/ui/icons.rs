@@ -56,6 +56,7 @@ icons! {
     Terminal => "terminal",
     Trash => "trash",
     Undo => "undo",
+    User => "user",
     Warning => "warning",
     WinMinimize => "win-minimize",
     WinMaximize => "win-maximize",

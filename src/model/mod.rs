@@ -43,6 +43,12 @@ pub struct Project {
         skip_serializing_if = "Option::is_none"
     )]
     pub issues_dir: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "string_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub github_account: Option<String>,
 }
 
 pub fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -126,6 +132,7 @@ impl Project {
             hidden_detected: Vec::new(),
             docs_dir: None,
             issues_dir: None,
+            github_account: None,
         }
     }
 
@@ -173,6 +180,7 @@ impl Project {
             hidden_detected: Vec::new(),
             docs_dir: None,
             issues_dir: None,
+            github_account: None,
         }
     }
 
