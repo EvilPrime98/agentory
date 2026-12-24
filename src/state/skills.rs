@@ -215,6 +215,22 @@ impl SkillsStore {
         });
     }
 
+    pub fn set_skills_enabled(
+        &mut self,
+        names: Vec<String>,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let label = if enabled {
+            t("skills.busy.enable_globals")
+        } else {
+            t("skills.busy.disable_globals")
+        };
+        self.mutate(label.to_string(), false, cx, move |dir| async move {
+            spm::set_skills_enabled(&dir, names, enabled).await
+        });
+    }
+
     pub fn set_stop_inheritance(&mut self, stop: bool, cx: &mut Context<Self>) {
         let label = if stop {
             t("skills.busy.stop_inheritance")

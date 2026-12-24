@@ -81,14 +81,25 @@ pub async fn set_skill_enabled(
     name: &str,
     enabled: bool,
 ) -> Result<String, String> {
-    let (project, name) = (project.to_path_buf(), name.to_string());
+    set_skills_enabled(project, vec![name.to_string()], enabled).await?;
+    Ok(name.to_string())
+}
+
+pub async fn set_skills_enabled(
+    project: &Path,
+    names: Vec<String>,
+    enabled: bool,
+) -> Result<String, String> {
+    let project = project.to_path_buf();
     blocking(move || {
         let p = Paths::of(&project);
-        store::set_override(&p.settings, &name, !enabled)?;
+        for name in &names {
+            store::set_override(&p.settings, name, !enabled)?;
+        }
         if store::read_manifest(&p.manifest)?.stop_inheritance() {
             sync_inherited(&p)?;
         }
-        Ok(name)
+        Ok(String::new())
     })
     .await
 }
