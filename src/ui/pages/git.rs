@@ -5,6 +5,7 @@
 //! State comes from `git status`, polled while the page is open: git itself skips what
 //! `.gitignore` ignores, so build directories do not cause refreshes.
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -102,6 +103,8 @@ pub struct GitPage {
     root: Option<PathBuf>,
     scope: String,
     status: Status,
+    expanded_dirs: HashSet<String>,
+    dir_files: HashMap<String, Vec<Change>>,
     pick: Option<Pick>,
     diff: Vec<DiffLine>,
     diff_hidden: usize,
@@ -144,19 +147,31 @@ pub struct GitPage {
 impl EventEmitter<Navigate> for GitPage {}
 impl EventEmitter<GoBack> for GitPage {}
 
-type Loaded = Option<(PathBuf, String, Status, Vec<Stash>)>;
+type DirFiles = HashMap<String, Vec<Change>>;
+type Loaded = Option<(PathBuf, String, Status, DirFiles, Vec<Stash>)>;
 
-async fn load(path: PathBuf, show_stashes: bool) -> Result<Loaded, String> {
+async fn load(
+    path: PathBuf,
+    expanded_dirs: HashSet<String>,
+    show_stashes: bool,
+) -> Result<Loaded, String> {
     let Some((root, scope)) = git::repo_root(&path).await? else {
         return Ok(None);
     };
     let status = git::status(&root, &scope).await?;
+    let mut dirs = DirFiles::new();
+    for c in &status.unstaged {
+        if expanded_dirs.contains(&c.path) {
+            let files = git::untracked_files(&root, &c.path).await?;
+            dirs.insert(c.path.clone(), files);
+        }
+    }
     let stashes = if show_stashes {
         git::stash_list(&root).await.unwrap_or_default()
     } else {
         Vec::new()
     };
-    Ok(Some((root, scope, status, stashes)))
+    Ok(Some((root, scope, status, dirs, stashes)))
 }
 
 /// Rows rendered per change group; the group header still shows the true total.
@@ -167,6 +182,19 @@ fn overflow_note(total: usize) -> Option<AnyElement> {
         let n = (total - MAX_ROWS).to_string();
         muted_note(t_args("git.more_hidden", &[("count", &n)]).into()).into_any_element()
     })
+}
+
+fn row_label(path: &str, base: &str) -> (String, String) {
+    let trimmed = path.strip_suffix('/').unwrap_or(path);
+    let start = trimmed.rfind('/').map_or(0, |i| i + 1);
+    let dir = trimmed[..start].trim_end_matches('/');
+    let dir = match dir.strip_prefix(base) {
+        Some(rest) if !base.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+            rest.trim_start_matches('/')
+        }
+        _ => dir,
+    };
+    (dir.to_string(), path[start..].to_string())
 }
 
 fn kind_color(kind: ChangeKind) -> Rgba {
@@ -225,6 +253,8 @@ impl GitPage {
             root: None,
             scope: String::new(),
             status: Status::default(),
+            expanded_dirs: HashSet::new(),
+            dir_files: HashMap::new(),
             pick: None,
             diff: Vec::new(),
             diff_hidden: 0,
@@ -291,8 +321,9 @@ impl GitPage {
         };
         self.refreshing = true;
         let show_stashes = self.show_stashes(cx);
+        let expanded = self.expanded_dirs.clone();
         cx.spawn(async move |this, cx| {
-            let result = runtime::run(load(path, show_stashes)).await;
+            let result = runtime::run(load(path, expanded, show_stashes)).await;
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 this.apply(result, cx);
@@ -313,6 +344,8 @@ impl GitPage {
                 self.root = None;
                 self.scope.clear();
                 self.status = Status::default();
+                self.expanded_dirs.clear();
+                self.dir_files.clear();
                 self.stashes.clear();
                 self.pick = None;
                 self.diff.clear();
@@ -321,7 +354,7 @@ impl GitPage {
                     cx.notify();
                 }
             }
-            Ok(Some((root, scope, status, stashes))) => {
+            Ok(Some((root, scope, status, dirs, stashes))) => {
                 let first = !matches!(self.repo, Repo::Ready);
                 self.repo = Repo::Ready;
                 self.root = Some(root);
@@ -330,10 +363,11 @@ impl GitPage {
                     self.stashes = stashes;
                     cx.notify();
                 }
-                let changed = first || status != self.status;
+                let changed = first || status != self.status || dirs != self.dir_files;
                 if changed {
                     self.set_badge(status.total(), cx);
                     self.status = status;
+                    self.dir_files = dirs;
                     self.follow_pick();
                     cx.notify();
                 }
@@ -367,7 +401,32 @@ impl GitPage {
     }
 
     fn change_of(&self, pick: &Pick) -> Option<&Change> {
-        self.list(pick.group).iter().find(|c| c.path == pick.path)
+        let inside = self
+            .dir_files
+            .values()
+            .flatten()
+            .filter(|_| pick.group == Group::Changes);
+        self.list(pick.group)
+            .iter()
+            .chain(inside)
+            .find(|c| c.path == pick.path)
+    }
+
+    fn toggle_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.expanded_dirs.remove(&path) {
+            self.dir_files.remove(&path);
+            let hidden = self.pick.as_ref().is_some_and(|p| {
+                p.group == Group::Changes && p.path != path && p.path.starts_with(&path)
+            });
+            if hidden {
+                self.pick = None;
+                self.clear_diff();
+            }
+        } else {
+            self.expanded_dirs.insert(path);
+            self.refresh(cx);
+        }
+        cx.notify();
     }
 
     /// Keep the selection on its file after the lists changed: the file may have moved to another
@@ -1425,22 +1484,29 @@ impl GitPage {
             .into_any_element()
     }
 
-    fn file_row(&self, group: Group, change: &Change, cx: &mut Context<Self>) -> AnyElement {
+    fn file_row(
+        &self,
+        group: Group,
+        change: &Change,
+        parent: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let pick = Pick {
             path: change.path.clone(),
             group,
         };
         let selected = self.pick.as_ref() == Some(&pick);
-        let (dir, name) = match change.path.rsplit_once('/') {
-            Some((d, n)) => (d.to_string(), n.to_string()),
-            None => (String::new(), change.path.clone()),
-        };
-        let dir = match dir.strip_prefix(self.scope.as_str()) {
-            Some(rest) if !self.scope.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
-                rest.trim_start_matches('/').to_string()
-            }
-            _ => dir,
-        };
+        let base = parent.map_or(self.scope.as_str(), |p| p.trim_end_matches('/'));
+        let (dir, name) = row_label(&change.path, base);
+        let folder = (group == Group::Changes
+            && change.kind == ChangeKind::Untracked
+            && change.path.ends_with('/'))
+        .then(|| {
+            (
+                change.path.clone(),
+                self.expanded_dirs.contains(&change.path),
+            )
+        });
         let id =
             |what: &str| SharedString::from(format!("git-{what}-{}-{}", group.key(), change.path));
         let mut actions: Vec<AnyElement> = Vec::new();
@@ -1499,6 +1565,7 @@ impl GitPage {
             .items_center()
             .gap(px(4.0))
             .px(px(6.0))
+            .when(parent.is_some(), |s| s.pl(px(22.0)))
             .h(px(28.0))
             .rounded(px(4.0))
             .when(selected, |s| s.bg(theme::accent_soft()))
@@ -1533,7 +1600,15 @@ impl GitPage {
                     .gap(px(8.0))
                     .h_full()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(pick.clone(), cx)))
+                    .on_click(cx.listener({
+                        let folder = folder.as_ref().map(|(path, _)| path.clone());
+                        move |this, _, _, cx| {
+                            this.select(pick.clone(), cx);
+                            if let Some(path) = &folder {
+                                this.toggle_dir(path.clone(), cx);
+                            }
+                        }
+                    }))
                     .child(
                         div()
                             .w(px(12.0))
@@ -1543,6 +1618,14 @@ impl GitPage {
                             .text_color(kind_color(change.kind))
                             .child(change.kind.letter()),
                     )
+                    .children(folder.map(|(_, open)| {
+                        let chevron = if open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        };
+                        icon(chevron, px(12.0)).text_color(theme::text_muted())
+                    }))
                     .child(
                         div()
                             .min_w_0()
@@ -1577,7 +1660,7 @@ impl GitPage {
                 Vec::new(),
             ));
             for c in status.conflicts.iter().take(MAX_ROWS) {
-                groups.push(self.file_row(Group::Conflicts, c, cx));
+                groups.push(self.file_row(Group::Conflicts, c, None, cx));
             }
             groups.extend(overflow_note(status.conflicts.len()));
         }
@@ -1595,7 +1678,7 @@ impl GitPage {
                 vec![unstage_all],
             ));
             for c in status.staged.iter().take(MAX_ROWS) {
-                groups.push(self.file_row(Group::Staged, c, cx));
+                groups.push(self.file_row(Group::Staged, c, None, cx));
             }
             groups.extend(overflow_note(status.staged.len()));
         }
@@ -1619,7 +1702,13 @@ impl GitPage {
                 vec![discard_all, stage_all],
             ));
             for c in status.unstaged.iter().take(MAX_ROWS) {
-                groups.push(self.file_row(Group::Changes, c, cx));
+                groups.push(self.file_row(Group::Changes, c, None, cx));
+                if let Some(files) = self.dir_files.get(&c.path) {
+                    for f in files.iter().take(MAX_ROWS) {
+                        groups.push(self.file_row(Group::Changes, f, Some(&c.path), cx));
+                    }
+                    groups.extend(overflow_note(files.len()));
+                }
             }
             groups.extend(overflow_note(status.unstaged.len()));
         }
@@ -2090,5 +2179,22 @@ impl Render for GitPage {
             .when(matches!(self.repo, Repo::Ready), |s| s.child(self.tabs(cx)))
             .children(self.failure_banner(cx))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_label;
+
+    #[test]
+    fn row_label_keeps_a_folder_name() {
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(row_label("tests/src/", ""), pair("tests", "src/"));
+        assert_eq!(row_label("spm.json", ""), pair("", "spm.json"));
+        assert_eq!(row_label("app/tests/a.js", "app"), pair("tests", "a.js"));
+        assert_eq!(
+            row_label("tests/src/a/b.js", "tests/src"),
+            pair("a", "b.js")
+        );
     }
 }

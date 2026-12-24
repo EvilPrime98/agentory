@@ -17,6 +17,7 @@ use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::smooth_scroll::SmoothScroll;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::components::tooltip::tooltip;
+use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
 
@@ -436,6 +437,45 @@ impl SkillsPage {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn ask_toggle_globals(&mut self, enable: bool, cx: &mut Context<Self>) {
+        let skills = self.stores.skills.read(cx);
+        let names: Vec<String> = skills
+            .snapshot
+            .globals
+            .iter()
+            .filter(|g| g.enabled != enable)
+            .map(|g| g.name.clone())
+            .collect();
+        let project = skills.project.clone();
+        let (title, body, ok) = if enable {
+            (
+                "skills.enable_globals.title",
+                "skills.enable_globals.body",
+                "skills.enable_globals",
+            )
+        } else {
+            (
+                "skills.disable_globals.title",
+                "skills.disable_globals.body",
+                "skills.disable_globals",
+            )
+        };
+        let options =
+            ConfirmOptions::new(t(title), t_args(body, &[("n", &names.len().to_string())]))
+                .labels(t(ok), t("common.cancel"));
+        let store = self.stores.skills.clone();
+        confirm::ask(cx, options, move |answer, _, cx| {
+            if answer == Some(true) {
+                store.update(cx, |s, cx| {
+                    // The selected project may have changed while the dialog was open.
+                    if s.project == project {
+                        s.set_skills_enabled(names, enable, cx);
+                    }
+                });
+            }
+        });
     }
 
     fn submit_search(&mut self, cx: &mut Context<Self>) {
@@ -1151,6 +1191,7 @@ impl SkillsPage {
         let on_global = self.on_global(cx);
         let show_globals = !on_global && manifest.as_ref().is_some_and(|m| !m.isolate);
         let global_count = globals.len();
+        let enable_all = globals.iter().all(|g| !g.enabled);
         let global_rows: Vec<AnyElement> = globals
             .into_iter()
             .enumerate()
@@ -1252,11 +1293,30 @@ impl SkillsPage {
                 )
             })
             .when(show_globals, |s| {
-                s.child(group_heading(t("skills.group.globals"), global_count))
-                    .when(global_count == 0, |s| {
-                        s.child(muted_note(t("skills.globals_empty").into()))
-                    })
-                    .child(globals_list)
+                s.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(group_heading(t("skills.group.globals"), global_count))
+                        .when(global_count > 0 && !is_busy, |s| {
+                            s.child(small_button(
+                                "toggle-globals",
+                                t(if enable_all {
+                                    "skills.enable_globals"
+                                } else {
+                                    "skills.disable_globals"
+                                }),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.ask_toggle_globals(enable_all, cx)
+                                }),
+                            ))
+                        }),
+                )
+                .when(global_count == 0, |s| {
+                    s.child(muted_note(t("skills.globals_empty").into()))
+                })
+                .child(globals_list)
             })
             .children(inherited_group)
             .into_any_element()

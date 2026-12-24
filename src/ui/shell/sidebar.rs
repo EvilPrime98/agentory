@@ -1084,6 +1084,10 @@ impl Sidebar {
         if !name_matches && !child_match {
             return None;
         }
+        // Compact mode hides the header, so an idle project would be an empty box that still takes a list gap.
+        if self.compact && sessions.is_empty() && terminals.is_empty() {
+            return None;
+        }
         let menu_open = self
             .shell_menu
             .as_ref()

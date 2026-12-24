@@ -381,7 +381,7 @@ impl Status {
     }
 }
 
-/// Parse `git status --porcelain=v2 --branch -z --untracked-files=all`.
+/// Parse `git status --porcelain=v2 --branch -z`.
 pub fn parse_status(out: &str) -> Status {
     let mut st = Status::default();
     let mut records = out.split('\0');
@@ -504,6 +504,31 @@ pub async fn status(root: &Path, scope: &str) -> Result<Status, String> {
     )
     .await?;
     Ok(parse_status(&out))
+}
+
+pub async fn untracked_files(root: &Path, dir: &str) -> Result<Vec<Change>, String> {
+    let out = gitl(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            dir,
+        ],
+    )
+    .await?;
+    Ok(out
+        .split('\0')
+        // A nested repo is listed as itself.
+        .filter(|p| !p.is_empty() && *p != dir)
+        .map(|p| Change {
+            path: p.to_string(),
+            kind: ChangeKind::Untracked,
+            from: None,
+        })
+        .collect())
 }
 
 /// Files bigger than this are not read for an untracked-file preview.
@@ -1358,6 +1383,9 @@ mod tests {
         assert_eq!(st.unstaged.len(), 1);
         let c = &st.unstaged[0];
         assert!(c.path.ends_with('/'));
+        let files = untracked_files(&main, &c.path).await.unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["pkg/b.txt", "pkg/inner/a.txt"]);
         assert!(
             file_diff(&main, c, false)
                 .await
