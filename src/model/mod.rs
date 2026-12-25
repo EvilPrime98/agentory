@@ -320,78 +320,7 @@ impl HookEvent {
     }
 }
 
-/// `spm.json`. Skill values are a plain repo URL or, for market installs, an object; only the
-/// keys matter to the app.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct SpmManifest {
-    pub repos: Vec<String>,
-    pub skills: BTreeMap<String, serde_json::Value>,
-    /// Whether global skills are hidden in this project. A missing key counts as off.
-    pub isolate: bool,
-    #[serde(rename = "stopInheritance")]
-    pub stop_inheritance: bool,
-}
-
-impl SpmManifest {
-    /// Where a declared skill comes from, for display.
-    pub fn source_of(&self, skill: &str) -> Option<String> {
-        match self.skills.get(skill)? {
-            serde_json::Value::String(s) => Some(s.clone()),
-            serde_json::Value::Object(o) => o
-                .get("source")
-                .or_else(|| o.get("repo"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
-            _ => None,
-        }
-    }
-}
-
-/// One skill of the context-cost report.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct DoctorSkill {
-    pub name: String,
-    /// `spm` (declared in `spm.json`), `project` (hand-written) or `global`.
-    pub source: String,
-    pub description_tokens: u32,
-    pub body_tokens: u32,
-    /// Invocations in the transcripts window.
-    pub uses: u32,
-    /// Why it is worth removing: `unused`, `overlaps <skill> (<pct>%)`.
-    pub reasons: Vec<String>,
-    pub flagged: bool,
-}
-
-/// Two skills whose descriptions say much the same.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct DoctorOverlap {
-    pub a: String,
-    pub b: String,
-    pub score: f64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct DoctorReport {
-    /// Ranked by cost, highest first.
-    pub skills: Vec<DoctorSkill>,
-    pub overlaps: Vec<DoctorOverlap>,
-    /// Days of transcripts the usage counts cover.
-    pub days: u32,
-    /// Transcripts read; without any, nothing is flagged as unused.
-    pub transcripts: u32,
-    pub advice: Vec<String>,
-}
-
-impl DoctorReport {
-    /// Tokens Claude pays up front for every session: all descriptions.
-    pub fn description_tokens(&self) -> u32 {
-        self.skills.iter().map(|s| s.description_tokens).sum()
-    }
-}
+pub use claude_spm::DoctorReport;
 
 #[cfg(test)]
 mod tests {
@@ -403,27 +332,5 @@ mod tests {
         assert_eq!(HookEvent::Stop.status(), SessionStatus::Idle);
         assert_eq!(HookEvent::Notification.status(), SessionStatus::NeedsInput);
         assert_eq!(HookEvent::parse("nope"), None);
-    }
-
-    #[test]
-    fn manifest_parses_partial_files() {
-        let m: SpmManifest = serde_json::from_str(
-            r#"{"repos":["a/b"],"skills":{"x":"https://github.com/a/b","y":{"source":"m:y"}},"isolate":false}"#,
-        )
-        .unwrap();
-        assert_eq!(m.repos, vec!["a/b"]);
-        assert_eq!(m.source_of("x").as_deref(), Some("https://github.com/a/b"));
-        assert_eq!(m.source_of("y").as_deref(), Some("m:y"));
-        let empty: SpmManifest = serde_json::from_str("{}").unwrap();
-        assert!(empty.skills.is_empty());
-    }
-
-    #[test]
-    fn doctor_report_sums_description_tokens() {
-        let r: DoctorReport = serde_json::from_str(
-            r#"{"days":60,"skills":[{"name":"a","descriptionTokens":10,"bodyTokens":5},{"name":"b","descriptionTokens":7}]}"#,
-        )
-        .unwrap();
-        assert_eq!(r.description_tokens(), 17);
     }
 }
