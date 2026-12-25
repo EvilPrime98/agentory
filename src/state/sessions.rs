@@ -16,7 +16,7 @@ use crate::model::{HookEvent, Project, SessionStatus, new_id};
 use crate::platform::hooks::{self, Decision};
 use crate::platform::pty::{self, SpawnSpec};
 use crate::platform::shells::{self, Shell};
-use crate::platform::{notify, status};
+use crate::platform::{chime, notify, status};
 use crate::route::Route;
 use crate::runtime;
 use crate::selfbuild::preflight::augmented_path;
@@ -428,6 +428,9 @@ impl SessionsStore {
         if let Some(path) = path_with_shim_dir() {
             env.push(("PATH".into(), path));
         }
+        if prefs.chimes {
+            env.push((chime::HOOKS_OFF_ENV.into(), "1".into()));
+        }
         if prefs.fullscreen_agents {
             env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
             env.push(("CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT".into(), "1".into()));
@@ -709,6 +712,17 @@ impl SessionsStore {
             }
             _ => return,
         };
+        self.notify_user(id, name, message, title, cx);
+    }
+
+    fn notify_user(
+        &self,
+        id: &str,
+        name: &str,
+        message: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
         let enabled = cx
             .try_global::<Stores>()
             .is_some_and(|s| s.prefs.read(cx).prefs.notifications);
@@ -742,6 +756,16 @@ impl SessionsStore {
                 )
             };
             notify::toast(&t(title), &body, id);
+        }
+    }
+
+    /// Unlike a toast, a chime also plays for the session on screen: the user may be looking away.
+    fn chime(event: donechime::Event, cx: &App) {
+        if cx
+            .try_global::<Stores>()
+            .is_some_and(|s| s.prefs.read(cx).prefs.chimes)
+        {
+            chime::play(event);
         }
     }
 
@@ -832,12 +856,32 @@ impl SessionsStore {
                 }
                 None
             }
-            HookEvent::Stop => Some((Waiting::Finished, String::new())),
+            HookEvent::Stop => {
+                Self::chime(donechime::Event::Stop, cx);
+                Some((Waiting::Finished, String::new()))
+            }
+            HookEvent::StopFailure => {
+                Self::chime(donechime::Event::StopFailure, cx);
+                let name = s.name.clone();
+                s.status = event.status();
+                cx.notify();
+                self.notify_user(
+                    id,
+                    &name,
+                    "sessions.notify.failed",
+                    "sessions.notify.title.failed",
+                    cx,
+                );
+                return;
+            }
             HookEvent::Notification => {
                 let terminal = s.terminal.read(cx);
                 let dialog = detect_prompt(&terminal.screen_text());
                 let reminder = s.status == SessionStatus::Idle && dialog.is_none();
                 let answers = terminal.answers();
+                if !reminder {
+                    Self::chime(donechime::Event::Notification, cx);
+                }
                 (!reminder).then(|| {
                     s.answers_when_asked = Some(answers);
                     match dialog {
@@ -879,6 +923,7 @@ impl SessionsStore {
                 });
                 s.answers_when_asked = Some(answers);
                 s.tell_inbox(kind, prompt, cx);
+                Self::chime(donechime::Event::Notification, cx);
                 self.set_status(&session, SessionStatus::NeedsInput, cx);
             }
             hooks::Event::Display {

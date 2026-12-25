@@ -19,6 +19,7 @@ gpui_ce_platform = "0.1.0"
 anyhow = "1"
 claude-spm = { git = "https://github.com/EvilPrime98/claude-spm", rev = "3be15ce20153cd4091e3d111600fa934fb19defd" }
 dirs = "6"
+donechime = { git = "https://github.com/EvilPrime98/donechime", rev = "028d8bfc4bfea205eb648268a6073c8e8c02d8c8" }
 futures-channel = "0.3"
 futures-util = "0.3"
 getrandom = "0.3"

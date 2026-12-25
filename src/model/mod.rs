@@ -283,7 +283,7 @@ pub enum SessionStatus {
     Working,
     /// Claude is waiting for the user (`Notification`).
     NeedsInput,
-    /// Claude finished its turn (`Stop`).
+    /// The turn is over (`Stop`, `StopFailure`).
     Idle,
     Exited,
 }
@@ -293,16 +293,24 @@ pub enum SessionStatus {
 pub enum HookEvent {
     Notification,
     Stop,
+    /// The turn died on an API error.
+    StopFailure,
     UserPromptSubmit,
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 3] = [Self::Notification, Self::Stop, Self::UserPromptSubmit];
+    pub const ALL: [HookEvent; 4] = [
+        Self::Notification,
+        Self::Stop,
+        Self::StopFailure,
+        Self::UserPromptSubmit,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Notification => "Notification",
             Self::Stop => "Stop",
+            Self::StopFailure => "StopFailure",
             Self::UserPromptSubmit => "UserPromptSubmit",
         }
     }
@@ -314,7 +322,7 @@ impl HookEvent {
     pub fn status(self) -> SessionStatus {
         match self {
             Self::Notification => SessionStatus::NeedsInput,
-            Self::Stop => SessionStatus::Idle,
+            Self::Stop | Self::StopFailure => SessionStatus::Idle,
             Self::UserPromptSubmit => SessionStatus::Working,
         }
     }
@@ -330,6 +338,10 @@ mod tests {
     fn hook_events_map_to_status() {
         assert_eq!(HookEvent::parse("Stop\r\n"), Some(HookEvent::Stop));
         assert_eq!(HookEvent::Stop.status(), SessionStatus::Idle);
+        assert_eq!(
+            HookEvent::parse("StopFailure"),
+            Some(HookEvent::StopFailure)
+        );
         assert_eq!(HookEvent::Notification.status(), SessionStatus::NeedsInput);
         assert_eq!(HookEvent::parse("nope"), None);
     }

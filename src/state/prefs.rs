@@ -84,6 +84,8 @@ pub struct Prefs {
     pub issue_prompt: String,
     /// Toast (in-app and Windows) when a session needs input or finishes.
     pub notifications: bool,
+    /// Sounds for a finished turn, a session that needs input and a turn that failed.
+    pub chimes: bool,
     pub ai_summaries: bool,
     /// Launch agent sessions in Claude Code's fullscreen renderer so the prompt sits at the bottom.
     pub fullscreen_agents: bool,
@@ -184,6 +186,7 @@ impl Default for Prefs {
             send_issue_prompt: false,
             issue_prompt: DEFAULT_ISSUE_PROMPT.into(),
             notifications: true,
+            chimes: true,
             ai_summaries: false,
             fullscreen_agents: true,
             self_build_enabled: false,
@@ -425,6 +428,7 @@ mod tests {
     fn partial_files_fall_back_to_defaults() {
         let p: Prefs = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
         assert!(!p.notifications);
+        assert!(p.chimes);
         assert!(p.ask_worktree);
         assert!(p.show_stashes);
         assert!(!p.send_doc_prompt);
