@@ -52,6 +52,23 @@ pub fn list_skills(dir: &Path) -> Vec<String> {
     found
 }
 
+/// Whether `name` can be joined to a skills folder without leaving it: no separators, drive
+/// prefixes or control characters, and no trailing dot or space (`.`, `..`, and spellings Windows
+/// trims down to another folder).
+pub fn is_safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_ascii_control())
+        && !name.ends_with(['.', ' '])
+}
+
+pub fn check_name(name: &str) -> Result<(), String> {
+    if is_safe_name(name) {
+        Ok(())
+    } else {
+        Err(format!("✗ {name}: not a valid skill name"))
+    }
+}
+
 const SKIP: [&str; 3] = ["node_modules", "dist", "build"];
 const MAX_DEPTH: usize = 6;
 
@@ -62,12 +79,12 @@ pub fn find_skills(root: &Path, root_name: &str) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     if root.join("SKILL.md").exists() {
         let declared = read_name(root).unwrap_or_default();
-        let name = if re(&NAME, r"^[\w.-]+$").is_match(&declared) {
+        let name = if re(&NAME, r"^[\w.-]+$").is_match(&declared) && is_safe_name(&declared) {
             declared
         } else {
             root_name.to_string()
         };
-        if !name.is_empty() {
+        if is_safe_name(&name) {
             found.push((name, root.to_path_buf()));
         }
         return found;
@@ -344,6 +361,9 @@ pub fn read_manifest(file: &Path) -> Result<Manifest, String> {
         Some(Value::Object(o)) => o.into_iter().collect(),
         _ => BTreeMap::new(),
     };
+    for name in skills.keys() {
+        check_name(name)?;
+    }
     Ok(Manifest {
         repos: pool,
         skills,
@@ -766,6 +786,25 @@ mod tests {
             format!("---\nname: {name}\ndescription: about {name}\n---\nbody\n"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn names_that_leave_the_skills_folder_are_refused() {
+        for name in [
+            "", ".", "..", "...", "a/b", "a\\b", "../x", "C:x", "name.", "name ",
+        ] {
+            assert!(!is_safe_name(name), "{name:?}");
+        }
+        for name in ["a", "my-skill", "v1.2", ".hidden", "notes 2"] {
+            assert!(is_safe_name(name), "{name:?}");
+        }
+        let d = tmp("names");
+        fs::write(d.join("SKILL.md"), "---\nname: ..\n---\n").unwrap();
+        assert_eq!(find_skills(&d, "repo")[0].0, "repo");
+        assert!(find_skills(&d, "..").is_empty());
+        let manifest = d.join("spm.json");
+        fs::write(&manifest, r#"{"skills":{"..":"o/r"}}"#).unwrap();
+        assert!(read_manifest(&manifest).is_err());
     }
 
     #[test]
