@@ -223,6 +223,7 @@ impl UsagePill {
                 .border_1()
                 .border_color(theme::border_subtle())
                 .bg(theme::bg_modal())
+                .shadow(theme::shadow_float())
                 .text_size(px(13.0))
                 .text_color(theme::text())
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))

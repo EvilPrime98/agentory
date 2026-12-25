@@ -112,7 +112,8 @@ pub(super) fn card(
         .rounded(px(6.0))
         .border_1()
         .border_color(theme::border_subtle())
-        .bg(theme::bg_app())
+        .bg(theme::bg_panel())
+        .shadow(theme::shadow_raised())
         .child(
             div()
                 .flex()
@@ -402,6 +403,7 @@ impl SkillsPage {
                         .max_w_full()
                         .p(px(20.0))
                         .bg(theme::bg_modal())
+                        .shadow(theme::shadow_modal())
                         .border_1()
                         .border_color(theme::border_subtle())
                         .rounded(px(14.0))

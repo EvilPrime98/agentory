@@ -1238,7 +1238,8 @@ impl GithubPage {
             .rounded(px(6.0))
             .border_1()
             .border_color(theme::border_subtle())
-            .bg(theme::bg_app())
+            .bg(theme::bg_panel())
+            .shadow(theme::shadow_raised())
     }
 
     fn placeholder(content: impl IntoElement) -> AnyElement {

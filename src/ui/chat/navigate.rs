@@ -267,6 +267,7 @@ impl ChatView {
                 .border_1()
                 .border_color(theme::border_strong())
                 .bg(theme::bg_modal())
+                .shadow(theme::shadow_float())
                 .occlude()
                 .text_size(px(12.0))
                 .child(palette.input.clone())

@@ -44,6 +44,7 @@ pub fn segmented(
                 .child(label);
             if i == selected {
                 base.bg(theme::accent())
+                    .shadow(theme::shadow_control())
                     .text_color(theme::on_accent())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
             } else {

@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{Pixels, Rgba, WindowAppearance, px, rgb, rgba};
+use gpui::{BoxShadow, Pixels, Rgba, WindowAppearance, point, px, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
 /// The concrete palette in use.
@@ -137,7 +137,7 @@ pub fn apply(pref: ThemePref, cx: &mut gpui::App) {
 }
 
 pub fn accent() -> Rgba {
-    rgb(0xd97757)
+    pick(rgb(0xf4845f), rgb(0xdc5b30))
 }
 
 /// Pick the dark or light value for the current [`mode`].
@@ -153,13 +153,13 @@ fn pick(dark: Rgba, light: Rgba) -> Rgba {
     }
 }
 
-/// accent at 35 % alpha
+/// Translucent accent: selected rows and text selection.
 pub fn accent_soft() -> Rgba {
-    pick(rgba(0xd9775759), rgba(0xd9775740))
+    pick(rgba(0xf4845f47), rgba(0xdc5b3033))
 }
 /// Soft tint behind the active sidebar row, lighter than [`accent_soft`].
 pub fn accent_wash() -> Rgba {
-    pick(rgba(0xd9775729), rgba(0xd9775726))
+    pick(rgba(0xf4845f24), rgba(0xdc5b301c))
 }
 /// Colour of a project's avatar badge: the id hashed (FNV-1a) into a fixed palette.
 pub fn avatar(id: &str) -> Rgba {
@@ -175,106 +175,146 @@ pub fn avatar(id: &str) -> Rgba {
     let ix = hash as usize % DARK.len();
     pick(rgb(DARK[ix]), rgb(LIGHT[ix]))
 }
+pub fn accent_hover() -> Rgba {
+    pick(rgb(0xff9b79), rgb(0xe86d43))
+}
 /// Text colour on top of a solid accent fill.
 pub fn on_accent() -> Rgba {
     rgb(0x1f120c)
 }
 pub fn bg_app() -> Rgba {
-    pick(rgb(0x1e1e22), rgb(0xf6f4f0))
+    pick(rgb(0x101d25), rgb(0xf1f6f6))
 }
 /// Sidebar surface: a step darker than the page beside it, so the two read as separate.
 pub fn bg_sidebar() -> Rgba {
-    pick(rgb(0x16161a), rgb(0xebe7e0))
+    pick(rgb(0x0a151b), rgb(0xdfeaec))
 }
 /// Darkest edge of the drop shadow the sidebar casts onto the page.
 pub fn sidebar_shadow() -> Rgba {
-    pick(rgba(0x00000073), rgba(0x00000024))
+    pick(rgba(0x0000008c), rgba(0x0f3a4726))
 }
 /// Hairline on the sidebar's right edge, fainter than [`border_subtle`] now that it casts a shadow.
 pub fn sidebar_border() -> Rgba {
-    pick(rgba(0xffffff08), rgba(0x00000012))
+    pick(rgba(0xa8d4e60d), rgba(0x0f3a4717))
 }
 pub fn bg_chrome() -> Rgba {
-    pick(rgb(0x26262b), rgb(0xebe8e2))
+    pick(rgb(0x162831), rgb(0xe8f0f1))
 }
 pub fn bg_panel() -> Rgba {
-    pick(rgb(0x202024), rgb(0xfbfaf7))
+    pick(rgb(0x192d37), rgb(0xffffff))
 }
 pub fn bg_terminal() -> Rgba {
-    pick(rgb(0x15151a), rgb(0xfdfcfa))
+    pick(rgb(0x081218), rgb(0xfbfdfd))
 }
 pub fn bg_modal() -> Rgba {
-    pick(rgb(0x1c1c1c), rgb(0xffffff))
+    pick(rgb(0x1d3440), rgb(0xffffff))
 }
 pub fn bg_menu() -> Rgba {
-    pick(rgb(0x34343b), rgb(0xffffff))
+    pick(rgb(0x213945), rgb(0xffffff))
 }
 /// Dim layer behind modals.
 pub fn scrim() -> Rgba {
-    pick(rgba(0x0000008c), rgba(0x00000052))
+    pick(rgba(0x04090cb3), rgba(0x0f2a3466))
 }
 /// Dark tile behind the logo mark.
 pub fn bg_logo() -> Rgba {
-    pick(rgb(0x111111), rgb(0x2a2420))
+    pick(rgb(0x081218), rgb(0x12262e))
 }
-/// 8 % wash of the foreground colour.
+/// Hairline around cards and between rows.
 pub fn border_subtle() -> Rgba {
-    pick(rgba(0xffffff14), rgba(0x00000020))
+    pick(rgba(0xa8d4e61f), rgba(0x0f3a4726))
 }
 /// Hovered border and unchecked checkbox outline.
 pub fn border_strong() -> Rgba {
-    pick(rgba(0xffffff4d), rgba(0x00000066))
+    pick(rgba(0xb4dcec59), rgba(0x0f3a4773))
 }
 pub fn error() -> Rgba {
-    pick(rgb(0xff5c5c), rgb(0xb42318))
+    pick(rgb(0xff808c), rgb(0xb3213a))
 }
 pub fn warning() -> Rgba {
-    pick(rgb(0xf2b84b), rgb(0x7a5200))
+    pick(rgb(0xf7c257), rgb(0x7a5200))
 }
 pub fn success() -> Rgba {
-    pick(rgb(0x4fc98a), rgb(0x16703f))
+    pick(rgb(0x4fd69a), rgb(0x0f6e45))
 }
 pub fn text() -> Rgba {
-    pick(rgb(0xf2f2f2), rgb(0x1f1f23))
+    pick(rgb(0xeff5f6), rgb(0x10222a))
 }
 /// Between [`text`] and [`text_muted`]: secondary labels and button text.
 pub fn text_secondary() -> Rgba {
-    pick(rgb(0xd0d0d0), rgb(0x3a3a40))
+    pick(rgb(0xcbd8dc), rgb(0x2c434d))
 }
 pub fn text_muted() -> Rgba {
-    pick(rgb(0xa8a8b0), rgb(0x5a5a62))
+    pick(rgb(0x9fb1b8), rgb(0x49626c))
 }
 /// Placeholders and loader captions.
 pub fn text_faint() -> Rgba {
-    pick(rgb(0x8a8a8a), rgb(0x6f6f76))
+    pick(rgb(0x82959d), rgb(0x5f7780))
 }
 /// Dot of a session that has exited.
 pub fn status_exited() -> Rgba {
-    pick(rgb(0x55555c), rgb(0xa0a0a8))
+    pick(rgb(0x4e626b), rgb(0x97abb3))
 }
 /// Hover wash used on header/window buttons.
 pub fn hover() -> Rgba {
-    pick(rgba(0xffffff14), rgba(0x0000000f))
+    pick(rgba(0xb4dcec1a), rgba(0x0f3a4714))
 }
 /// Lighter hover wash for ghost buttons.
 pub fn hover_soft() -> Rgba {
-    pick(rgba(0xffffff0f), rgba(0x0000000a))
+    pick(rgba(0xb4dcec12), rgba(0x0f3a470d))
 }
 /// Pressed wash for ghost buttons.
 pub fn pressed() -> Rgba {
-    pick(rgba(0xffffff1a), rgba(0x00000018))
+    pick(rgba(0xb4dcec26), rgba(0x0f3a4724))
 }
 /// Hovered fill of a secondary button.
 pub fn btn_hover() -> Rgba {
-    pick(rgb(0x2a2a2a), rgb(0xefece6))
+    pick(rgb(0x223b48), rgb(0xedf4f5))
 }
 /// Pressed fill of a secondary button.
 pub fn btn_active() -> Rgba {
-    pick(rgb(0x262626), rgb(0xe6e2da))
+    pick(rgb(0x14252e), rgb(0xdce8ea))
 }
 
 pub fn float_shadow() -> Rgba {
-    pick(rgba(0x00000066), rgba(0x2a201a29))
+    pick(rgba(0x00000080), rgba(0x0f3a4733))
+}
+
+pub fn tint(color: Rgba, alpha: f32) -> Rgba {
+    Rgba {
+        alpha: color.alpha * alpha,
+        ..color
+    }
+}
+
+pub fn shadow(strength: f32, y: f32, blur: f32) -> BoxShadow {
+    BoxShadow {
+        color: gpui::rgb_to_hsla(tint(float_shadow(), strength)),
+        offset: point(px(0.0), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
+
+/// Contact shadow under buttons and segments, too small to carry an ambient one.
+pub fn shadow_control() -> Vec<BoxShadow> {
+    vec![shadow(0.7, 1.0, 3.0)]
+}
+
+/// Elevation 1: cards resting on the page.
+pub fn shadow_raised() -> Vec<BoxShadow> {
+    vec![shadow(0.45, 1.0, 2.0), shadow(0.5, 4.0, 12.0)]
+}
+
+/// Elevation 2: menus, popovers and tooltips.
+pub fn shadow_float() -> Vec<BoxShadow> {
+    vec![shadow(0.5, 1.0, 3.0), shadow(0.9, 10.0, 28.0)]
+}
+
+/// Elevation 3: dialogs over the scrim.
+pub fn shadow_modal() -> Vec<BoxShadow> {
+    vec![shadow(0.6, 2.0, 6.0), shadow(1.0, 24.0, 64.0)]
 }
 
 pub fn header_height() -> Pixels {
@@ -364,6 +404,7 @@ mod tests {
                 bg_sidebar(),
                 bg_terminal(),
                 bg_modal(),
+                bg_menu(),
             ] {
                 for (name, fg) in [
                     ("text", text()),
@@ -376,6 +417,13 @@ mod tests {
                     let r = contrast(fg, bg);
                     assert!(r >= 4.5, "{name} on {bg:?} in {m:?}: {r:.2}");
                 }
+                // The accent marks icons and short labels, held to the 3:1 of UI graphics.
+                let r = contrast(accent(), bg);
+                assert!(r >= 3.0, "accent on {bg:?} in {m:?}: {r:.2}");
+            }
+            for fill in [accent(), accent_hover()] {
+                let r = contrast(on_accent(), fill);
+                assert!(r >= 4.5, "on_accent on {fill:?} in {m:?}: {r:.2}");
             }
         }
         set_mode(Mode::Dark);

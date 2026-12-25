@@ -205,11 +205,10 @@ impl Render for ToastHost {
             .children(self.items.iter().map(|t| {
                 let id = t.id;
                 let on_click = t.on_click.clone();
-                // glow = accent (#ff5c5c / #d97757) as HSL at 35 % alpha
-                let (accent, tag, glow) = if t.kind == Kind::Error {
-                    (theme::error(), "[ERR]", gpui::hsla(0.0, 1.0, 0.68, 0.35))
+                let (accent, tag) = if t.kind == Kind::Error {
+                    (theme::error(), "[ERR]")
                 } else {
-                    (theme::accent(), "[OK]", gpui::hsla(0.042, 0.63, 0.60, 0.35))
+                    (theme::accent(), "[OK]")
                 };
                 let frac = t.remaining.as_secs_f32() / t.ttl.as_secs_f32();
                 let card = div()
@@ -225,13 +224,7 @@ impl Render for ToastHost {
                     .bg(theme::bg_modal())
                     .border_1()
                     .border_color(accent)
-                    .shadow(vec![gpui::BoxShadow {
-                        color: glow,
-                        inset: false,
-                        offset: gpui::point(px(0.0), px(0.0)),
-                        blur_radius: px(14.0),
-                        spread_radius: px(0.0),
-                    }])
+                    .shadow(theme::shadow_float())
                     .cursor_pointer()
                     .on_hover(cx.listener(move |host, hovered: &bool, _, cx| {
                         if let Some(t) = host.items.iter_mut().find(|t| t.id == id) {

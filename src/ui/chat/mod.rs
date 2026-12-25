@@ -443,6 +443,7 @@ impl ChatView {
                     .py(px(8.0))
                     .rounded(px(10.0))
                     .bg(theme::bg_panel())
+                    .shadow(theme::shadow_raised())
                     .cursor(CursorStyle::IBeam)
                     .border_1()
                     .border_color(theme::border_subtle())
@@ -741,6 +742,7 @@ impl Render for ChatView {
                         }),
                     )
                     .bg(theme::bg_modal())
+                    .shadow(theme::shadow_float())
                     .occlude(),
                 )
         });
