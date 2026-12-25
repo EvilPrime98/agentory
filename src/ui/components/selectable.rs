@@ -1,8 +1,12 @@
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{Bounds, HighlightStyle, Pixels, Point, StyledText, TextLayout, point, px};
+use gpui::{
+    Bounds, HighlightStyle, IntoElement, Pixels, Point, Styled, StyledText, TextLayout, canvas,
+    point, px,
+};
 
 use crate::ui::theme;
 
@@ -25,24 +29,48 @@ pub fn ordered(a: Pos, b: Pos) -> (Pos, Pos) {
 
 struct Block {
     key: (usize, usize),
-    text: String,
     layout: TextLayout,
+    len: usize,
+    drawn_by: u64,
+}
+
+struct Seen {
+    text: String,
     prefix: String,
     sep: &'static str,
 }
 
+#[derive(Default)]
+struct Blocks {
+    live: Vec<Block>,
+    /// A virtualized list measures rows it never paints, whose layouts have no bounds.
+    painted: HashSet<u64>,
+    /// Every block drawn so far, so a copy can cross rows that have since scrolled away.
+    seen: BTreeMap<(usize, usize), Seen>,
+    sinks: u64,
+}
+
 #[derive(Default, Clone)]
-pub struct Registry(Rc<RefCell<Vec<Block>>>);
+pub struct Registry(Rc<RefCell<Blocks>>);
 
 impl Registry {
-    pub fn clear(&self) {
-        self.0.borrow_mut().clear();
+    pub fn new_frame(&self) {
+        let mut blocks = self.0.borrow_mut();
+        blocks.live.clear();
+        blocks.painted.clear();
+    }
+
+    pub fn reset(&self) {
+        *self.0.borrow_mut() = Blocks::default();
     }
 
     pub fn hit(&self, at: Point<Pixels>, slop: Option<f32>) -> Option<Pos> {
         let blocks = self.0.borrow();
         let mut best: Option<(f32, &Block, Bounds<Pixels>)> = None;
-        for b in blocks.iter() {
+        for b in blocks.live.iter() {
+            if !blocks.painted.contains(&b.drawn_by) {
+                continue;
+            }
             let bounds = b.layout.bounds();
             if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
                 continue;
@@ -71,11 +99,12 @@ impl Registry {
             at.y.clamp(bounds.top(), bounds.bottom() - px(1.0)),
         );
         let off = match b.layout.index_for_position(clamped) {
-            Ok(i) | Err(i) => i.min(b.text.len()),
+            Ok(i) | Err(i) => i.min(b.len),
         };
+        let text = blocks.seen.get(&b.key).map(|s| s.text.as_str());
         let off = (0..=off)
             .rev()
-            .find(|i| b.text.is_char_boundary(*i))
+            .find(|i| text.is_some_and(|t| t.is_char_boundary(*i)))
             .unwrap_or(0);
         Some(Pos {
             entry: b.key.0,
@@ -87,16 +116,9 @@ impl Registry {
     pub fn copy(&self, a: Pos, b: Pos) -> String {
         let (start, end) = ordered(a, b);
         let mut out = String::new();
-        for block in self.0.borrow().iter() {
-            if block.key < start.key() || block.key > end.key() {
-                continue;
-            }
-            let from = if block.key == start.key() {
-                start.off
-            } else {
-                0
-            };
-            let to = if block.key == end.key() {
+        for (&key, block) in self.0.borrow().seen.range(start.key()..=end.key()) {
+            let from = if key == start.key() { start.off } else { 0 };
+            let to = if key == end.key() {
                 end.off.min(block.text.len())
             } else {
                 block.text.len()
@@ -121,13 +143,20 @@ pub struct Sink {
     entry: usize,
     sel: Option<(Pos, Pos)>,
     next: Cell<usize>,
+    id: u64,
     pending: RefCell<Option<String>>,
     depth: Cell<usize>,
 }
 
 impl Sink {
     pub fn new(reg: &Registry, entry: usize, sel: Option<(Pos, Pos)>) -> Self {
+        let id = {
+            let mut blocks = reg.0.borrow_mut();
+            blocks.sinks += 1;
+            blocks.sinks
+        };
         Self {
+            id,
             reg: reg.clone(),
             entry,
             sel,
@@ -135,6 +164,19 @@ impl Sink {
             pending: RefCell::new(None),
             depth: Cell::new(0),
         }
+    }
+
+    /// Add to the drawn row: tells the registry its blocks have bounds.
+    pub fn marker(&self) -> impl IntoElement + use<> {
+        let (reg, id) = (self.reg.clone(), self.id);
+        canvas(
+            move |_, _, _| {
+                reg.0.borrow_mut().painted.insert(id);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
     }
 
     pub fn depth(&self) -> usize {
@@ -173,13 +215,15 @@ impl Sink {
             }
         }
         let styled = StyledText::new(text.clone()).with_highlights(highlights);
-        self.reg.0.borrow_mut().push(Block {
+        let mut blocks = self.reg.0.borrow_mut();
+        blocks.live.push(Block {
             key,
-            text,
+            len: text.len(),
             layout: styled.layout().clone(),
-            sep: if prefix.is_empty() { "\n\n" } else { "\n" },
-            prefix,
+            drawn_by: self.id,
         });
+        let sep = if prefix.is_empty() { "\n\n" } else { "\n" };
+        blocks.seen.insert(key, Seen { text, prefix, sep });
         styled
     }
 }

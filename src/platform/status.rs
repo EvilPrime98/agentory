@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use serde_json::json;
 
 use crate::model::HookEvent;
+use crate::platform::hooks;
 
 pub fn status_dir() -> PathBuf {
     dirs::data_dir()
@@ -59,7 +60,11 @@ fn system_prompt_file(session_id: &str) -> PathBuf {
 }
 
 /// The hook settings document for `session_id`.
-pub fn settings_json(session_id: &str, bare: bool) -> serde_json::Value {
+pub fn settings_json(
+    session_id: &str,
+    bare: bool,
+    server: Option<&hooks::Target>,
+) -> serde_json::Value {
     let target = shell_path(&status_file(session_id));
     let mut hooks: serde_json::Map<String, serde_json::Value> = HookEvent::ALL
         .into_iter()
@@ -81,16 +86,35 @@ pub fn settings_json(session_id: &str, bare: bool) -> serde_json::Value {
         "SessionStart".to_string(),
         json!([{ "matcher": "clear", "hooks": on_clear }]),
     );
+    if let Some(server) = server {
+        let post = |timeout: u64| {
+            json!([{ "hooks": [{
+                "type": "http",
+                "url": server.url,
+                "headers": { "Authorization": format!("Bearer {}", server.key) },
+                "timeout": timeout,
+            }]}])
+        };
+        hooks.insert("PermissionRequest".into(), post(hooks::HOOK_TIMEOUT_SECS));
+        hooks.insert("MessageDisplay".into(), post(DISPLAY_TIMEOUT_SECS));
+    }
     json!({ "hooks": hooks })
 }
 
+/// Claude Code waits for this hook before it shows each batch of text.
+const DISPLAY_TIMEOUT_SECS: u64 = 2;
+
 /// Write the settings file for a session and return its path (for `--settings`).
-pub fn write_settings(session_id: &str, bare: bool) -> std::io::Result<PathBuf> {
+pub fn write_settings(
+    session_id: &str,
+    bare: bool,
+    server: Option<&hooks::Target>,
+) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(status_dir())?;
     let path = settings_file(session_id);
     std::fs::write(
         &path,
-        serde_json::to_string_pretty(&settings_json(session_id, bare))?,
+        serde_json::to_string_pretty(&settings_json(session_id, bare, server))?,
     )?;
     Ok(path)
 }
@@ -144,7 +168,7 @@ mod tests {
 
     #[test]
     fn settings_register_all_three_hooks() {
-        let v = settings_json("abc", false);
+        let v = settings_json("abc", false, None);
         let on_clear = &v["hooks"]["SessionStart"][0];
         assert_eq!(on_clear["matcher"], "clear");
         assert_eq!(on_clear["hooks"].as_array().map(Vec::len), Some(1));
@@ -160,8 +184,23 @@ mod tests {
     }
 
     #[test]
+    fn approval_hooks_need_a_server() {
+        assert!(settings_json("abc", false, None)["hooks"]["PermissionRequest"].is_null());
+        let server = hooks::Target {
+            url: "http://127.0.0.1:1/hook".into(),
+            key: "k".into(),
+        };
+        let v = settings_json("abc", false, Some(&server));
+        for event in ["PermissionRequest", "MessageDisplay"] {
+            let hook = &v["hooks"][event][0]["hooks"][0];
+            assert_eq!(hook["type"], "http");
+            assert_eq!(hook["headers"]["Authorization"], "Bearer k");
+        }
+    }
+
+    #[test]
     fn bare_sessions_also_mark_the_transcript_started_by_clear() {
-        let start = &settings_json("abc", true)["hooks"]["SessionStart"][0];
+        let start = &settings_json("abc", true, None)["hooks"]["SessionStart"][0];
         assert_eq!(start["matcher"], "clear");
         assert_eq!(start["hooks"][1]["command"], BARE_HOOK);
     }
