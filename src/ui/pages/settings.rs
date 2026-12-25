@@ -691,6 +691,13 @@ impl SettingsPage {
                 )
                 .into_any_element(),
                 checkbox(
+                    "pref-chimes",
+                    t("settings.sessions.chimes"),
+                    prefs.chimes,
+                    set(|p, v| p.chimes = v),
+                )
+                .into_any_element(),
+                checkbox(
                     "pref-ai-summaries",
                     t("settings.sessions.ai_summaries"),
                     prefs.ai_summaries,

@@ -1,7 +1,7 @@
 //! Session status via Claude Code hooks.
 //!
 //! Each session is started with `claude --settings <generated file>`. The file registers hooks
-//! (`Notification`, `Stop`, `UserPromptSubmit`) that write the event name to
+//! (`Notification`, `Stop`, `StopFailure`, `UserPromptSubmit`) that write the event name to
 //! `<data dir>/Agentory/status/<session id>.status`; the app polls that file. No project or global
 //! settings file is touched, and sessions started outside the app are unaffected.
 
@@ -167,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_register_all_three_hooks() {
+    fn settings_register_every_status_hook() {
         let v = settings_json("abc", false, None);
         let on_clear = &v["hooks"]["SessionStart"][0];
         assert_eq!(on_clear["matcher"], "clear");
