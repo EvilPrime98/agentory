@@ -2,17 +2,20 @@
 //!
 //! `markdown(source)` returns a non-scrolling element; the caller wraps it in whatever scrolls.
 //! A leading YAML frontmatter block is shown as a key/value card above the body. Supports
-//! headings, paragraphs, emphasis, inline code, nested/ordered/task lists, fenced code (plain
-//! monospace), tables, blockquotes, links (opened in the system browser) and rules.
+//! headings, paragraphs, emphasis, inline code, nested/ordered/task lists, highlighted fenced
+//! code, tables, blockquotes, links (opened in the system browser) and rules.
 
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement,
-    ParentElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, prelude::*, px,
+    AnyElement, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText,
+    IntoElement, ParentElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div,
+    prelude::*, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+use crate::i18n::t;
+use crate::ui::components::highlight::highlight;
 use crate::ui::components::selectable::Sink;
 use crate::ui::theme;
 
@@ -306,6 +309,14 @@ fn blocks<'a>(events: Events<'a, '_>, end: Option<TagEnd>, ids: &mut Ctx<'_>) ->
             }
             Event::Start(Tag::CodeBlock(kind)) => {
                 flush(&mut inline, &mut out, ids);
+                let lang = match &kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split(|c: char| c.is_whitespace() || c == ',')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
                 let mut code = String::new();
                 for ev in &mut *events {
                     match ev {
@@ -314,16 +325,7 @@ fn blocks<'a>(events: Events<'a, '_>, end: Option<TagEnd>, ids: &mut Ctx<'_>) ->
                         _ => {}
                     }
                 }
-                let _ = matches!(kind, CodeBlockKind::Fenced(_));
-                out.push(
-                    div()
-                        .p(px(10.0))
-                        .rounded(px(6.0))
-                        .bg(theme::bg_terminal())
-                        .text_size(px(12.0))
-                        .child(ids.text(code.trim_end_matches('\n').to_string(), Vec::new()))
-                        .into_any_element(),
-                );
+                out.push(code_block(code.trim_end_matches('\n'), &lang, ids));
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 flush(&mut inline, &mut out, ids);
@@ -366,6 +368,39 @@ fn blocks<'a>(events: Events<'a, '_>, end: Option<TagEnd>, ids: &mut Ctx<'_>) ->
     }
     flush(&mut inline, &mut out, ids);
     out
+}
+
+fn code_block(code: &str, lang: &str, ids: &mut Ctx<'_>) -> AnyElement {
+    let mut block = div()
+        .relative()
+        .p(px(10.0))
+        .rounded(px(6.0))
+        .bg(theme::bg_terminal())
+        .text_size(px(12.0))
+        .child(ids.text(code.to_string(), highlight(code, lang)));
+    if ids.sink.is_some() {
+        ids.ids += 1;
+        let code = code.to_string();
+        block = block.child(
+            div()
+                .id(("code-copy", ids.ids))
+                .absolute()
+                .top(px(4.0))
+                .right(px(4.0))
+                .px(px(6.0))
+                .rounded(px(4.0))
+                .bg(theme::bg_panel())
+                .text_size(px(11.0))
+                .text_color(theme::text_muted())
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme::text()))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()))
+                })
+                .child(t("chat.copy")),
+        );
+    }
+    block.into_any_element()
 }
 
 /// Collect inline events up to `end` into one text element.

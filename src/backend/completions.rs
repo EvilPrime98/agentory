@@ -3,6 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::backend::transcripts::read_json;
+
 const MAX_FILES: usize = 20_000;
 const MAX_DEPTH: usize = 8;
 const SKIP_DIRS: [&str; 5] = [".git", "node_modules", "target", ".venv", "__pycache__"];
@@ -202,6 +204,9 @@ fn command_candidates(cwd: &Path) -> Vec<Candidate> {
         skills_in(&root.join("skills"), &mut out);
         commands_in(&root.join("commands"), "", &mut out);
     }
+    if let Some(claude) = crate::backend::transcripts::claude_dir() {
+        plugin_commands(&claude, cwd, &mut out);
+    }
     out.extend(BUILTIN.iter().map(|(name, detail)| Candidate {
         value: (*name).to_string(),
         detail: (*detail).to_string(),
@@ -210,6 +215,43 @@ fn command_candidates(cwd: &Path) -> Vec<Candidate> {
     out.sort_by(|a, b| a.value.cmp(&b.value));
     out.dedup_by(|a, b| a.value == b.value);
     out
+}
+
+/// Skills and commands of the installed plugins that no settings file turns off, named
+/// `plugin:name` as Claude Code takes them.
+fn plugin_commands(claude: &Path, cwd: &Path, out: &mut Vec<Candidate>) {
+    let installed = read_json(&claude.join("plugins").join("installed_plugins.json"));
+    let settings = [
+        cwd.join(".claude").join("settings.local.json"),
+        cwd.join(".claude").join("settings.json"),
+        claude.join("settings.json"),
+    ]
+    .map(|p| read_json(&p));
+    for (id, installs) in installed["plugins"].as_object().into_iter().flatten() {
+        let enabled = settings
+            .iter()
+            .find_map(|s| s["enabledPlugins"][id].as_bool());
+        if enabled == Some(false) {
+            continue;
+        }
+        let plugin = id.split('@').next().unwrap_or(id);
+        for install in installs.as_array().into_iter().flatten() {
+            let project = install["projectPath"].as_str();
+            if project.is_some_and(|p| !crate::backend::transcripts::same_dir(Path::new(p), cwd)) {
+                continue;
+            }
+            let Some(root) = install["installPath"].as_str().map(Path::new) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            skills_in(&root.join("skills"), &mut found);
+            commands_in(&root.join("commands"), "", &mut found);
+            out.extend(found.into_iter().map(|c| Candidate {
+                value: format!("{plugin}:{}", c.value),
+                ..c
+            }));
+        }
+    }
 }
 
 pub const MAX_RESULTS: usize = 8;
@@ -334,6 +376,34 @@ mod tests {
         assert_eq!(rank(&items, "smr", true)[0].value, "src/main.rs");
         assert_eq!(rank(&items, "", true).len(), 4);
         assert!(rank(&items, "zzz", true).is_empty());
+    }
+
+    #[test]
+    fn enabled_plugins_add_prefixed_commands() {
+        let root = std::env::temp_dir().join(format!("agentory-plugins-{}", std::process::id()));
+        let install = root.join("cache").join("p");
+        fs::create_dir_all(install.join("skills").join("do-it")).unwrap();
+        fs::write(install.join("skills").join("do-it").join("SKILL.md"), "x").unwrap();
+        fs::create_dir_all(root.join("plugins")).unwrap();
+        let list = serde_json::json!({ "plugins": {
+            "p@market": [{ "installPath": install }],
+            "off@market": [{ "installPath": install }],
+        }});
+        fs::write(
+            root.join("plugins").join("installed_plugins.json"),
+            list.to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("settings.json"),
+            r#"{"enabledPlugins":{"off@market":false}}"#,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        plugin_commands(&root, Path::new("elsewhere"), &mut out);
+        let names: Vec<_> = out.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(names, ["p:do-it"]);
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

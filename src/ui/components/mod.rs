@@ -3,6 +3,7 @@ pub mod checkbox;
 pub mod context_menu;
 pub mod dropdown;
 pub mod fold;
+pub mod highlight;
 pub mod markdown;
 pub mod preview;
 pub mod scrollbar;

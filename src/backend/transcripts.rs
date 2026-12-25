@@ -12,6 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
+use crate::backend::git::{DiffLine, LineKind};
+
 /// How much of each end of a transcript is parsed.
 const WINDOW: u64 = 64 * 1024;
 const MAX_TITLE_CHARS: usize = 80;
@@ -291,10 +293,51 @@ pub enum ChatItem {
         id: String,
         text: String,
         is_error: bool,
+        extra: Option<ToolExtra>,
+    },
+    Command {
+        name: String,
+        args: String,
+    },
+    CommandOutput {
+        text: String,
+        is_error: bool,
+    },
+    Queue(QueueOp),
+    TurnDuration(u64),
+    Compacted,
+    Mode(String),
+    Usage {
+        model: String,
+        effort: Option<String>,
+        context_tokens: u64,
+    },
+    PrLink {
+        number: u64,
+        url: String,
     },
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolExtra {
+    Patch(Vec<DiffLine>),
+    Shell {
+        stdout: String,
+        stderr: String,
+        interrupted: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueueOp {
+    Add(String),
+    TakeFirst,
+    Remove(String),
+    Clear,
+}
+
 const MAX_TOOL_TEXT: usize = 20_000;
+const MAX_PATCH_LINES: usize = 400;
 
 fn tool_summary(input: &Value) -> String {
     const KEYS: [&str; 7] = [
@@ -343,55 +386,292 @@ pub fn parse_chat_line(line: &str) -> Vec<ChatItem> {
     if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) {
         return Vec::new();
     }
-    match entry.get("type").and_then(Value::as_str) {
-        Some("user") => {
-            let mut out = Vec::new();
-            if let Some(blocks) = entry.pointer("/message/content").and_then(Value::as_array) {
-                for b in blocks {
-                    if b.get("type").and_then(Value::as_str) == Some("tool_result") {
-                        out.push(ChatItem::ToolResult {
-                            id: b
-                                .get("tool_use_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            text: clip(&result_text(b.get("content"))),
-                            is_error: b.get("is_error").and_then(Value::as_bool) == Some(true),
-                        });
-                    }
-                }
-            }
-            if let Some(text) = prompt_text(&entry) {
-                out.push(ChatItem::User(text));
-            }
-            out
-        }
-        Some("assistant") => {
-            let Some(blocks) = entry.pointer("/message/content").and_then(Value::as_array) else {
-                return Vec::new();
+    parse_entry(&entry)
+}
+
+fn str_at<'a>(value: &'a Value, pointer: &str) -> &'a str {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn parse_entry(entry: &Value) -> Vec<ChatItem> {
+    match str_at(entry, "/type") {
+        "user" => user_items(entry),
+        "assistant" => assistant_items(entry),
+        "system" => match str_at(entry, "/subtype") {
+            "turn_duration" => entry
+                .get("durationMs")
+                .and_then(Value::as_u64)
+                .map(ChatItem::TurnDuration)
+                .into_iter()
+                .collect(),
+            "compact_boundary" => vec![ChatItem::Compacted],
+            "local_command" => command_items(str_at(entry, "/content")),
+            _ => Vec::new(),
+        },
+        "queue-operation" => {
+            let content = || str_at(entry, "/content").to_string();
+            let op = match str_at(entry, "/operation") {
+                "enqueue" => QueueOp::Add(content()),
+                "dequeue" => QueueOp::TakeFirst,
+                "remove" => QueueOp::Remove(content()),
+                "popAll" => QueueOp::Clear,
+                _ => return Vec::new(),
             };
-            blocks
-                .iter()
-                .filter_map(|b| match b.get("type").and_then(Value::as_str)? {
-                    "text" => {
-                        let text = b.get("text").and_then(Value::as_str)?.trim();
-                        (!text.is_empty()).then(|| ChatItem::Assistant(text.to_string()))
-                    }
-                    "tool_use" => {
-                        let input = b.get("input").cloned().unwrap_or(Value::Null);
-                        Some(ChatItem::ToolCall {
-                            id: b.get("id").and_then(Value::as_str)?.to_string(),
-                            name: b.get("name").and_then(Value::as_str)?.to_string(),
-                            summary: tool_summary(&input),
-                            input: clip(&serde_json::to_string_pretty(&input).unwrap_or_default()),
-                        })
-                    }
-                    _ => None,
-                })
+            vec![ChatItem::Queue(op)]
+        }
+        "attachment" if str_at(entry, "/attachment/type") == "queued_command" => {
+            let text = result_text(entry.pointer("/attachment/prompt"));
+            let text = text.trim();
+            let typed = str_at(entry, "/attachment/commandMode") == "prompt"
+                && !text.is_empty()
+                && !text.starts_with('<');
+            typed
+                .then(|| ChatItem::User(text.to_string()))
+                .into_iter()
                 .collect()
         }
+        "permission-mode" => vec![ChatItem::Mode(str_at(entry, "/permissionMode").to_string())],
+        "pr-link" => entry
+            .get("prNumber")
+            .and_then(Value::as_u64)
+            .map(|number| ChatItem::PrLink {
+                number,
+                url: str_at(entry, "/prUrl").to_string(),
+            })
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(&format!("<{name}>"))?;
+    rest.split_once(&format!("</{name}>")).map(|(body, _)| body)
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+        } else if chars.next() == Some('[') {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The wrappers Claude writes around slash and shell-mode commands and their output.
+fn command_items(text: &str) -> Vec<ChatItem> {
+    let text = text.trim();
+    if !text.starts_with('<') {
+        return Vec::new();
+    }
+    if let Some(name) = tag(text, "command-name") {
+        return vec![ChatItem::Command {
+            name: name.trim().to_string(),
+            args: tag(text, "command-args")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        }];
+    }
+    if let Some(command) = tag(text, "bash-input") {
+        return vec![ChatItem::Command {
+            name: "!".into(),
+            args: command.trim().to_string(),
+        }];
+    }
+    [
+        ("local-command-stdout", false),
+        ("local-command-stderr", true),
+        ("bash-stdout", false),
+        ("bash-stderr", true),
+    ]
+    .into_iter()
+    .filter_map(|(name, is_error)| {
+        let body = strip_ansi(tag(text, name)?);
+        let body = body.trim();
+        (!body.is_empty()).then(|| ChatItem::CommandOutput {
+            text: clip(body),
+            is_error,
+        })
+    })
+    .collect()
+}
+
+fn patch_lines(result: &Value) -> Vec<DiffLine> {
+    let line = |kind, old, new, text: &str| DiffLine {
+        kind,
+        old,
+        new,
+        text: text.to_string(),
+    };
+    let mut out = Vec::new();
+    for hunk in result["structuredPatch"].as_array().into_iter().flatten() {
+        let at = |key: &str| hunk[key].as_u64().unwrap_or_default() as u32;
+        let (mut old, mut new) = (at("oldStart"), at("newStart"));
+        let header = format!("@@ -{old},{} +{new},{} @@", at("oldLines"), at("newLines"));
+        out.push(line(LineKind::Hunk, None, None, &header));
+        for raw in hunk["lines"].as_array().into_iter().flatten() {
+            let raw = raw.as_str().unwrap_or_default();
+            let body = raw.get(1..).unwrap_or_default();
+            match raw.chars().next() {
+                Some('+') => {
+                    out.push(line(LineKind::Add, None, Some(new), body));
+                    new += 1;
+                }
+                Some('-') => {
+                    out.push(line(LineKind::Del, Some(old), None, body));
+                    old += 1;
+                }
+                Some('\\') => out.push(line(LineKind::Note, None, None, raw)),
+                _ => {
+                    out.push(line(LineKind::Context, Some(old), Some(new), body));
+                    old += 1;
+                    new += 1;
+                }
+            }
+        }
+    }
+    if out.is_empty() && result["type"] == "create" {
+        let content = result["content"].as_str().unwrap_or_default();
+        out.extend(
+            content
+                .lines()
+                .zip(1..)
+                .map(|(text, n)| line(LineKind::Add, None, Some(n), text)),
+        );
+    }
+    out.truncate(MAX_PATCH_LINES);
+    out
+}
+
+fn tool_extra(result: &Value) -> Option<ToolExtra> {
+    if result.get("structuredPatch").is_some() {
+        let lines = patch_lines(result);
+        return (!lines.is_empty()).then_some(ToolExtra::Patch(lines));
+    }
+    let stdout = result.get("stdout")?.as_str()?;
+    Some(ToolExtra::Shell {
+        stdout: clip(&strip_ansi(stdout)),
+        stderr: clip(&strip_ansi(str_at(result, "/stderr"))),
+        interrupted: result["interrupted"] == true,
+    })
+}
+
+fn user_items(entry: &Value) -> Vec<ChatItem> {
+    let mut out = Vec::new();
+    let content = entry.pointer("/message/content");
+    if let Some(blocks) = content.and_then(Value::as_array) {
+        for b in blocks {
+            if str_at(b, "/type") == "tool_result" {
+                out.push(ChatItem::ToolResult {
+                    id: str_at(b, "/tool_use_id").to_string(),
+                    text: clip(&result_text(b.get("content"))),
+                    is_error: b.get("is_error").and_then(Value::as_bool) == Some(true),
+                    extra: entry.get("toolUseResult").and_then(tool_extra),
+                });
+            }
+        }
+    }
+    if entry["isMeta"] == true || entry["isCompactSummary"] == true {
+        return out;
+    }
+    if let Some(text) = prompt_text(entry) {
+        out.push(ChatItem::User(text));
+    } else if let Some(text) = content.and_then(Value::as_str) {
+        out.extend(command_items(text));
+    }
+    out
+}
+
+fn assistant_items(entry: &Value) -> Vec<ChatItem> {
+    let Some(blocks) = entry.pointer("/message/content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<ChatItem> = blocks
+        .iter()
+        .filter_map(|b| match b.get("type").and_then(Value::as_str)? {
+            "text" => {
+                let text = b.get("text").and_then(Value::as_str)?.trim();
+                (!text.is_empty()).then(|| ChatItem::Assistant(text.to_string()))
+            }
+            "tool_use" => {
+                let input = b.get("input").cloned().unwrap_or(Value::Null);
+                Some(ChatItem::ToolCall {
+                    id: b.get("id").and_then(Value::as_str)?.to_string(),
+                    name: b.get("name").and_then(Value::as_str)?.to_string(),
+                    summary: tool_summary(&input),
+                    input: clip(&serde_json::to_string_pretty(&input).unwrap_or_default()),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let model = str_at(entry, "/message/model");
+    if let Some(usage) = entry.pointer("/message/usage")
+        && model != "<synthetic>"
+    {
+        let tokens = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        ]
+        .iter()
+        .filter_map(|k| usage[*k].as_u64())
+        .sum();
+        out.push(ChatItem::Usage {
+            model: model.to_string(),
+            effort: entry["effort"].as_str().map(str::to_string),
+            context_tokens: tokens,
+        });
+    }
+    out
+}
+
+pub fn read_json(path: &Path) -> Value {
+    fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn subagent_calls(id: &str, tool_use_id: &str) -> Vec<(String, String)> {
+    let Some(dir) = find_file(id).map(|p| p.with_extension("").join("subagents")) else {
+        return Vec::new();
+    };
+    let meta = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|f| {
+            f.path().to_string_lossy().ends_with(".meta.json")
+                && read_json(&f.path())["toolUseId"] == tool_use_id
+        });
+    let Some(log) = meta.and_then(|m| {
+        let path = m.path().to_string_lossy().replace(".meta.json", ".jsonl");
+        fs::read_to_string(path).ok()
+    }) else {
+        return Vec::new();
+    };
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .flat_map(|e| parse_entry(&e))
+        .filter_map(|item| match item {
+            ChatItem::ToolCall { name, summary, .. } => Some((name, summary)),
+            _ => None,
+        })
+        .collect()
 }
 
 const RECAP_TAIL: u64 = 4 * WINDOW;
@@ -732,11 +1012,114 @@ mod tests {
             vec![ChatItem::ToolResult {
                 id: "t1".into(),
                 text: "out".into(),
-                is_error: true
+                is_error: true,
+                extra: None,
             }]
         );
         let side = r#"{"type":"user","isSidechain":true,"message":{"content":"x"}}"#;
         assert!(parse_chat_line(side).is_empty());
+    }
+
+    #[test]
+    fn queued_messages() {
+        let add = r#"{"type":"queue-operation","operation":"enqueue","content":"and apples"}"#;
+        assert_eq!(
+            parse_chat_line(add),
+            vec![ChatItem::Queue(QueueOp::Add("and apples".into()))]
+        );
+        let pop = r#"{"type":"queue-operation","operation":"popAll","content":"x"}"#;
+        assert_eq!(parse_chat_line(pop), vec![ChatItem::Queue(QueueOp::Clear)]);
+        let absorbed = r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"and apples","commandMode":"prompt"}}"#;
+        assert_eq!(
+            parse_chat_line(absorbed),
+            vec![ChatItem::User("and apples".into())]
+        );
+        let task = r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>x","commandMode":"task-notification"}}"#;
+        assert!(parse_chat_line(task).is_empty());
+    }
+
+    #[test]
+    fn commands_and_their_output() {
+        let slash = user(
+            "<command-message>model</command-message>\n<command-name>/model</command-name>\n<command-args>opus</command-args>",
+        );
+        assert_eq!(
+            parse_chat_line(&slash),
+            vec![ChatItem::Command {
+                name: "/model".into(),
+                args: "opus".into()
+            }]
+        );
+        let out = r#"{"type":"system","subtype":"local_command","content":"<local-command-stdout>Set to \u001b[1mOpus\u001b[22m</local-command-stdout>"}"#;
+        assert_eq!(
+            parse_chat_line(out),
+            vec![ChatItem::CommandOutput {
+                text: "Set to Opus".into(),
+                is_error: false
+            }]
+        );
+        assert_eq!(
+            parse_chat_line(&user("<bash-input>ls</bash-input>")),
+            vec![ChatItem::Command {
+                name: "!".into(),
+                args: "ls".into()
+            }]
+        );
+        assert!(parse_chat_line(&user("<task-notification>x</task-notification>")).is_empty());
+    }
+
+    #[test]
+    fn turn_mode_usage_and_pull_request() {
+        let turn = r#"{"type":"system","subtype":"turn_duration","durationMs":1500}"#;
+        assert_eq!(parse_chat_line(turn), vec![ChatItem::TurnDuration(1500)]);
+        let mode = r#"{"type":"permission-mode","permissionMode":"plan"}"#;
+        assert_eq!(parse_chat_line(mode), vec![ChatItem::Mode("plan".into())]);
+        let usage = r#"{"type":"assistant","effort":"high","message":{"model":"m","usage":{"input_tokens":2,"cache_read_input_tokens":10,"output_tokens":3},"content":[]}}"#;
+        assert_eq!(
+            parse_chat_line(usage),
+            vec![ChatItem::Usage {
+                model: "m".into(),
+                effort: Some("high".into()),
+                context_tokens: 15
+            }]
+        );
+        let pr = r#"{"type":"pr-link","prNumber":7,"prUrl":"https://x/pull/7"}"#;
+        assert_eq!(
+            parse_chat_line(pr),
+            vec![ChatItem::PrLink {
+                number: 7,
+                url: "https://x/pull/7".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn structured_results() {
+        let edit = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"ok"}]},"toolUseResult":{"structuredPatch":[{"oldStart":3,"oldLines":2,"newStart":3,"newLines":2,"lines":[" a","-b","+c"]}]}}"#;
+        let [
+            ChatItem::ToolResult {
+                extra: Some(ToolExtra::Patch(lines)),
+                ..
+            },
+        ] = &parse_chat_line(edit)[..]
+        else {
+            panic!("no patch");
+        };
+        let shape: Vec<_> = lines.iter().map(|l| (l.kind, l.old, l.new)).collect();
+        assert_eq!(
+            shape,
+            [
+                (LineKind::Hunk, None, None),
+                (LineKind::Context, Some(3), Some(3)),
+                (LineKind::Del, Some(4), None),
+                (LineKind::Add, None, Some(4)),
+            ]
+        );
+        let bash = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"x"}]},"toolUseResult":{"stdout":"out","stderr":"","interrupted":false}}"#;
+        assert!(matches!(
+            &parse_chat_line(bash)[..],
+            [ChatItem::ToolResult { extra: Some(ToolExtra::Shell { stdout, .. }), .. }] if stdout == "out"
+        ));
     }
 
     #[test]

@@ -154,6 +154,7 @@ impl Feed {
                 self.open.retain(|t| t.id != id);
                 return;
             }
+            _ => return,
         };
         self.recent.push_back(line);
         if self.recent.len() > RECENT_KEPT {
@@ -2058,6 +2059,7 @@ mod tests {
             id: id.into(),
             text: String::new(),
             is_error: false,
+            extra: None,
         }
     }
 
