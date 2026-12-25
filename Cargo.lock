@@ -1696,7 +1696,7 @@ dependencies = [
 [[package]]
 name = "donechime"
 version = "0.1.0"
-source = "git+https://github.com/EvilPrime98/donechime?rev=028d8bfc4bfea205eb648268a6073c8e8c02d8c8#028d8bfc4bfea205eb648268a6073c8e8c02d8c8"
+source = "git+https://github.com/EvilPrime98/donechime?rev=cf73a7e15ed8b59bf20bf1fe42a5134d323f139b#cf73a7e15ed8b59bf20bf1fe42a5134d323f139b"
 dependencies = [
  "dirs 6.0.0",
  "serde_json",
