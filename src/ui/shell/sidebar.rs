@@ -115,6 +115,7 @@ impl Render for DragGhost {
             .border_1()
             .border_color(theme::border_subtle())
             .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .opacity(0.9)
             .child(icon(Icon::Folder, px(16.0)).text_color(theme::text_muted()))
             .child(
@@ -671,6 +672,7 @@ impl Sidebar {
             .border_1()
             .border_color(theme::border_subtle())
             .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .text_color(theme::text())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pages_menu(cx)))
             .child(
@@ -745,6 +747,7 @@ impl Sidebar {
             .border_1()
             .border_color(theme::border_subtle())
             .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .text_color(theme::text())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_shell_menu(cx)));
 
@@ -2193,7 +2196,7 @@ impl Render for Sidebar {
                         .rounded(px(8.0))
                         .border_1()
                         .border_color(theme::border_subtle())
-                        .bg(theme::hover_soft())
+                        .bg(theme::bg_panel())
                         .child(icon(Icon::Search, px(13.0)).text_color(theme::text_faint()))
                         .child(self.search.clone()),
                 )

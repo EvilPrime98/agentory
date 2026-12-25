@@ -121,6 +121,7 @@ impl Render for IdeaCapture {
                     .max_w_full()
                     .p(px(16.0))
                     .bg(theme::bg_modal())
+                    .shadow(theme::shadow_modal())
                     .border_1()
                     .border_color(theme::border_subtle())
                     .rounded(px(12.0))

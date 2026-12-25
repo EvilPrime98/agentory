@@ -1248,8 +1248,8 @@ impl GitPage {
             .rounded(px(6.0))
             .border_1()
             .border_color(theme::border_subtle())
-            .bg(theme::bg_app())
-            .shadow_md()
+            .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .children(rows)
             .into_any_element()
     }
@@ -1913,7 +1913,8 @@ impl GitPage {
             .rounded(px(6.0))
             .border_1()
             .border_color(theme::border_subtle())
-            .bg(theme::bg_app())
+            .bg(theme::bg_panel())
+            .shadow(theme::shadow_raised())
             .child(
                 div()
                     .text_size(px(11.0))
@@ -1978,7 +1979,8 @@ pub(super) fn diff_view(
         .rounded(px(6.0))
         .border_1()
         .border_color(theme::border_subtle())
-        .bg(theme::bg_app());
+        .bg(theme::bg_panel())
+        .shadow(theme::shadow_raised());
     let Some(title) = title else {
         return pane
             .items_center()

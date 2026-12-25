@@ -184,6 +184,7 @@ fn list(rows: Vec<AnyElement>) -> gpui::Div {
         .flex_col()
         .rounded(px(10.0))
         .bg(theme::bg_panel())
+        .shadow(theme::shadow_raised())
         .border_1()
         .border_color(theme::border_subtle())
         .children(rows.into_iter().enumerate().map(|(i, row)| {
@@ -1112,6 +1113,7 @@ impl SettingsPage {
             .min_h_0()
             .rounded(px(10.0))
             .bg(theme::bg_panel())
+            .shadow(theme::shadow_raised())
             .border_1()
             .border_color(theme::border_subtle())
             .child(self.project_list(cx))
@@ -1602,6 +1604,7 @@ impl SettingsPage {
                     .p(px(16.0))
                     .rounded(px(10.0))
                     .bg(theme::bg_panel())
+                    .shadow(theme::shadow_raised())
                     .border_1()
                     .border_color(theme::border_subtle())
                     .child(selfbuild_section::body(&self.stores, cx)),

@@ -100,6 +100,7 @@ impl SmoothScroll {
             .p(px(FRAME_PAD))
             .rounded(px(10.0))
             .bg(theme::bg_panel())
+            .shadow(theme::shadow_raised())
             .border_1()
             .border_color(theme::border_subtle())
             .overflow_hidden()

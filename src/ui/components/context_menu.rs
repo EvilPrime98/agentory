@@ -39,8 +39,8 @@ pub fn context_menu(
         .rounded(px(10.0))
         .border_1()
         .border_color(theme::border_strong())
-        .shadow_lg()
         .bg(theme::bg_menu())
+        .shadow(theme::shadow_float())
         .text_color(theme::text())
         .on_mouse_down_out(move |_, window, cx| out_close(window, cx))
         .on_key_down(move |e, window, cx| {

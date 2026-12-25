@@ -549,6 +549,7 @@ impl ChatView {
             .border_1()
             .border_color(theme::border_strong())
             .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .occlude()
             .when(empty, |d| {
                 d.child(
@@ -702,6 +703,7 @@ impl ChatView {
                         theme::border_strong()
                     })
                     .bg(theme::bg_panel())
+                    .shadow(theme::shadow_raised())
                     .overflow_hidden()
                     .capture_key_down(
                         cx.listener(|this, e: &KeyDownEvent, _, cx| this.capture_key(e, cx)),
