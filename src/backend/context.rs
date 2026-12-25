@@ -1,9 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use claude_spm::{estimate_tokens, parse_ms};
 use serde_json::{Map, Value};
 
-use crate::backend::spm::doctor::{estimate_tokens, parse_ms};
 use crate::backend::transcripts;
 
 const AGENTORY_MARKER: &str = "The Agentory app settings can be read and changed";

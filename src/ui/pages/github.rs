@@ -135,7 +135,7 @@ fn day(iso: &str) -> &str {
 }
 
 fn byline(key: &str, author: &str, created_at: &str) -> String {
-    let Some(ms) = crate::backend::spm::doctor::parse_ms(created_at) else {
+    let Some(ms) = claude_spm::parse_ms(created_at) else {
         return author.to_string();
     };
     let now = std::time::SystemTime::now()
