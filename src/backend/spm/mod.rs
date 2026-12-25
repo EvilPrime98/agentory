@@ -312,6 +312,9 @@ pub async fn init(project: &Path, repo: Option<&str>, isolate: bool) -> Result<S
 /// first repo of the pool that has them. With no names, recreate `.claude/skills` from `spm.json`.
 pub async fn install(project: &Path, skills: &[String]) -> Result<String, String> {
     let (project, names) = (project.to_path_buf(), skills.to_vec());
+    for name in &names {
+        store::check_name(name)?;
+    }
     blocking(move || install_sync(&project, &names)).await
 }
 
@@ -411,6 +414,9 @@ pub async fn install_global(project: &Path, skills: &[String]) -> Result<String,
         if names.is_empty() {
             return Err("usage: install -g <skill...>".into());
         }
+        for name in &names {
+            store::check_name(name)?;
+        }
         let cfg = load(&Paths::of(&project))?;
         let specs = repo_specs(&cfg.manifest.repos)?;
         let pool = load_pool(&specs)?;
@@ -482,9 +488,7 @@ fn build_review(
     from: Option<String>,
     global: bool,
 ) -> Result<Review, String> {
-    if name.is_empty() || name.contains(['/', '\\']) || name == ".." || name == "." {
-        return Err(format!("✗ {name}: not a valid skill name"));
-    }
+    store::check_name(name)?;
     let report = review::inspect_skill(&found.src).map_err(io)?;
     if !report.symlinks.is_empty() {
         return Err(format!(
@@ -730,6 +734,7 @@ fn available_rows(pool: &Pool) -> Vec<AvailableSkill> {
 pub async fn uninstall(project: &Path, skill: &str) -> Result<String, String> {
     let (project, skill) = (project.to_path_buf(), skill.to_string());
     blocking(move || {
+        store::check_name(&skill)?;
         let p = Paths::of(&project);
         let mut cfg = load(&p)?;
         let dest = p.skills.join(&skill);
