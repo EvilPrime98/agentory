@@ -4,6 +4,7 @@
 
 pub mod store;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub use claude_spm::{AvailableSkill, Hit, Review, Snapshot, parse_market_ref};
@@ -43,6 +44,31 @@ fn finish(report: Report) -> Result<String, String> {
 
 pub fn read_snapshot(project: &Path) -> Snapshot {
     client().snapshot(project)
+}
+
+pub fn declared_models(project: &Path, skills: &[String]) -> BTreeMap<String, String> {
+    let dir = project.join(".claude").join("skills");
+    skills
+        .iter()
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(dir.join(name).join("SKILL.md")).ok()?;
+            Some((name.clone(), declared_model(&text)?.to_string()))
+        })
+        .collect()
+}
+
+/// The frontmatter `model`, when it names one that is safe to pass as an argument. Read line by
+/// line, because a `SKILL.md` with an unquoted `:` elsewhere is not valid YAML.
+fn declared_model(text: &str) -> Option<&str> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    lines.next().filter(|l| l.trim_end() == "---")?;
+    let value = lines
+        .take_while(|l| l.trim_end() != "---")
+        .find_map(|l| l.strip_prefix("model:"))?;
+    let value = value.split(" #").next()?.trim().trim_matches(['"', '\'']);
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-._:/[]@".contains(c);
+    let names_one = !matches!(value, "" | "inherit" | "default") && !value.starts_with('-');
+    (names_one && value.chars().all(safe)).then_some(value)
 }
 
 pub async fn set_skill_enabled(
@@ -268,5 +294,25 @@ mod tests {
             done_line(&report(Outcome::EditsKept)),
             "• a: already at the latest commit (use Update all to restore local edits)"
         );
+    }
+
+    #[test]
+    fn only_a_usable_frontmatter_model_is_declared() {
+        let of = |line: &str| format!("---\r\nname: a\r\ndescription: b: c\r\n{line}\r\n---\r\n");
+        for (line, model) in [
+            ("model: opus", Some("opus")),
+            (
+                "model: \"claude-opus-5-5\" # pinned",
+                Some("claude-opus-5-5"),
+            ),
+            ("model: opus[1m]", Some("opus[1m]")),
+            ("model: inherit", None),
+            ("model: a & calc", None),
+            ("model: --resume", None),
+            ("effort: high", None),
+        ] {
+            assert_eq!(declared_model(&of(line)), model, "{line}");
+        }
+        assert_eq!(declared_model("# no frontmatter\nmodel: opus\n"), None);
     }
 }

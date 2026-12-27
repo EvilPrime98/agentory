@@ -3,16 +3,19 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use crate::i18n::{t, t_args};
+use crate::model::skill_model_entry;
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::sessions;
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::checkbox::checkbox;
+use crate::ui::components::model_picker::{ModelMenu, model_button, model_menu, model_name};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::smooth_scroll::SmoothScroll;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
@@ -62,6 +65,8 @@ pub struct SkillsPage {
     confirm_remove: Option<String>,
     editing_args: Option<(String, String)>,
     args_input: Entity<TextInput>,
+    menu_focus: FocusHandle,
+    model_menu: Option<(String, ModelMenu)>,
     installed_scroll: SmoothScroll,
     market_scroll: SmoothScroll,
     pool_scroll: SmoothScroll,
@@ -336,6 +341,8 @@ impl SkillsPage {
             confirm_remove: None,
             editing_args: None,
             args_input,
+            menu_focus: cx.focus_handle(),
+            model_menu: None,
             installed_scroll: SmoothScroll::new(),
             market_scroll: SmoothScroll::new(),
             pool_scroll: SmoothScroll::new(),
@@ -439,6 +446,44 @@ impl SkillsPage {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn model_menu_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (project, menu) = self.model_menu.as_ref()?;
+        let declared = self
+            .stores
+            .skills
+            .read(cx)
+            .declared_models
+            .get(&menu.key)
+            .cloned();
+        let current = self
+            .stores
+            .projects
+            .read(cx)
+            .get(project)
+            .and_then(|p| p.skill_model(&menu.key, declared.as_deref()));
+        let (project, skill) = (project.clone(), menu.key.clone());
+        let follows = declared.clone();
+        let projects = self.stores.projects.clone();
+        let page = cx.entity();
+        Some(model_menu(
+            menu,
+            current.as_deref(),
+            declared.as_deref(),
+            t("skills.model.default").into(),
+            &self.menu_focus,
+            move |model, cx| {
+                let entry = skill_model_entry(model, follows.as_deref());
+                projects.update(cx, |p, cx| p.set_skill_model(&project, &skill, entry, cx));
+            },
+            move |_, cx| {
+                page.update(cx, |this, cx| {
+                    this.model_menu = None;
+                    cx.notify();
+                })
+            },
+        ))
     }
 
     fn ask_toggle_globals(&mut self, enable: bool, cx: &mut Context<Self>) {
@@ -624,14 +669,11 @@ impl SkillsPage {
             });
         }
         let project_id = self.stores.projects.read(cx).selected.clone();
-        let saved_args = self
-            .stores
-            .projects
-            .read(cx)
-            .selected_project()
-            .map(|p| p.skill_args.clone())
-            .unwrap_or_default();
+        let project = self.stores.projects.read(cx).selected_project().cloned();
+        let default_label: SharedString = t("skills.model.default").into();
+        let model_hint: SharedString = t("skills.model.hint").into();
         let hints = skills.snapshot.hints.clone();
+        let declared_models = skills.declared_models.clone();
         let confirming = self.confirm_remove.clone();
         let shadowed = if self.on_global(cx) {
             BTreeSet::new()
@@ -658,7 +700,18 @@ impl SkillsPage {
                     .clone()
                     .filter(|_| on_disk)
                     .map(|id| Route::SkillEditor(id, name.clone()));
-                let args = saved_args.get(&name).cloned();
+                let args = project
+                    .as_ref()
+                    .and_then(|p| p.skill_args.get(&name).cloned());
+                let declared = declared_models.get(&name).map(String::as_str);
+                let model = project
+                    .as_ref()
+                    .and_then(|p| p.skill_model(&name, declared));
+                let hint = match declared {
+                    Some(m) => t_args("skills.model.declared", &[("model", &model_name(m))]).into(),
+                    None => model_hint.clone(),
+                };
+                let pick_model = project_id.clone().filter(|_| on_disk);
                 let play = project_id.clone().filter(|_| on_disk).map(|id| {
                     let input = match &args {
                         Some(a) => format!("/{name} {a}\r"),
@@ -858,6 +911,28 @@ impl SkillsPage {
                             .tooltip(tooltip(t("skills.update_latest"))),
                         )
                     })
+                    .when_some(pick_model, |s, pid| {
+                        let skill = name.clone();
+                        s.child(model_button(
+                            SharedString::from(format!("model-skill-{name}")),
+                            model.as_deref(),
+                            &default_label,
+                            &hint,
+                            cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                let menu = ModelMenu {
+                                    key: skill.clone(),
+                                    position: e.position(),
+                                };
+                                this.model_menu = Some((pid.clone(), menu));
+                                window.focus(&this.menu_focus, cx);
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    // An empty slot keeps the model selectors in one column.
+                    .when(on_disk && edit_args.is_none(), |s| {
+                        s.child(div().flex_none().size(px(24.0)))
+                    })
                     .when_some(edit_args, |s, (pid, hint)| {
                         let skill = name.clone();
                         s.child(
@@ -877,7 +952,8 @@ impl SkillsPage {
                                 gpui::SharedString::from(format!("play-skill-{name}")),
                                 Icon::Play,
                                 cx.listener(move |_, _, _, cx| {
-                                    sessions::begin_new_input(&pid, Some(input.clone()), cx);
+                                    let model = model.clone();
+                                    sessions::begin_new_on(&pid, Some(input.clone()), model, cx);
                                     cx.emit(Navigate(Route::Sessions));
                                 }),
                             )
@@ -1476,6 +1552,7 @@ impl Render for SkillsPage {
         });
 
         let modal = self.args_modal(cx);
+        let menu = self.model_menu_popup(cx);
         let page = self.scrollbar.overlay(
             div()
                 .id("skills-scroll")
@@ -1610,5 +1687,6 @@ impl Render for SkillsPage {
             .min_h_0()
             .child(page)
             .children(modal)
+            .children(menu)
     }
 }
