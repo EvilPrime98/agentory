@@ -9,6 +9,7 @@ pub mod gh;
 pub mod git;
 pub mod graphify;
 pub mod scripts;
+pub mod skill_draft;
 pub mod spm;
 pub mod summary;
 pub mod tasks;

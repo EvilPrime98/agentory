@@ -1,27 +1,33 @@
 //! Skills page: a project's skills, managed by the built-in `spm`.
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, prelude::*, px,
 };
 
+use crate::backend::skill_draft::{SkillDraft, collapse_whitespace};
 use crate::i18n::{t, t_args};
-use crate::model::skill_model_entry;
+use crate::model::{MODEL_CHOICES, skill_model_entry};
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
+use crate::state::prefs::BARE_EFFORTS;
 use crate::state::sessions;
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::checkbox::checkbox;
+use crate::ui::components::dropdown::dropdown;
 use crate::ui::components::model_picker::{ModelMenu, model_button, model_menu, model_name};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::smooth_scroll::SmoothScroll;
+use crate::ui::components::text_area::{TextArea, TextAreaEvent};
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::icons::{Icon, icon};
+use crate::ui::pages::settings::capitalize;
 use crate::ui::theme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +39,15 @@ enum SkillsTab {
 }
 
 const NAME_MAX_LEN: usize = 64;
+const DESC_MAX_CHARS: usize = 1024;
+const DESC_ROWS: RangeInclusive<usize> = 2..=6;
+const INSTRUCTIONS_ROWS: RangeInclusive<usize> = 8..=20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewMenu {
+    Model,
+    Effort,
+}
 
 fn valid_skill_name(name: &str) -> bool {
     name.len() <= NAME_MAX_LEN
@@ -59,7 +74,14 @@ pub struct SkillsPage {
     search_input: Entity<TextInput>,
     installed_filter_input: Entity<TextInput>,
     new_name_input: Entity<TextInput>,
-    new_desc_input: Entity<TextInput>,
+    new_desc_input: Entity<TextArea>,
+    new_hint_input: Entity<TextInput>,
+    new_tools_input: Entity<TextInput>,
+    new_instructions_input: Entity<TextArea>,
+    new_model: usize,
+    new_effort: usize,
+    new_menu: Option<NewMenu>,
+    new_manual_only: bool,
     new_error: Option<String>,
     install_global: bool,
     confirm_remove: Option<String>,
@@ -86,18 +108,47 @@ const GLOBALS_MAX_H: f32 = 420.0;
 
 const INHERITED_MAX_H: f32 = 420.0;
 
-fn field(input: &Entity<TextInput>) -> impl IntoElement {
+fn frame() -> Div {
     div()
         .flex()
-        .flex_1()
         .min_w_0()
-        .h(px(26.0))
-        .px(px(8.0))
         .rounded(px(4.0))
         .border_1()
         .border_color(theme::border_subtle())
         .bg(theme::bg_app())
+}
+
+fn field(input: &Entity<TextInput>) -> impl IntoElement {
+    frame()
+        .flex_1()
+        .h(px(26.0))
+        .px(px(8.0))
         .child(input.clone())
+}
+
+fn area_box(area: &Entity<TextArea>, shown: RangeInclusive<usize>, cx: &gpui::App) -> Div {
+    let rows = area.read(cx).rows().clamp(*shown.start(), *shown.end());
+    frame()
+        .h(px(TextArea::height_for_rows(rows) + 2.0))
+        .child(area.clone())
+}
+
+fn labelled(label: String, hint: Option<String>, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(4.0))
+        .child(div().text_size(px(12.0)).child(label))
+        .child(control)
+        .when_some(hint, |s, hint| {
+            s.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme::text_muted())
+                    .child(hint),
+            )
+        })
 }
 
 /// Bordered section: header (title, optional count badge, optional right-side action) then body.
@@ -285,18 +336,11 @@ impl SkillsPage {
             cx.new(|cx| TextInput::new(t("skills.installed_filter_placeholder"), cx));
         let args_input = cx.new(|cx| TextInput::new("", cx));
         let new_name_input = cx.new(|cx| TextInput::new(t("skills.new.name_placeholder"), cx));
-        let new_desc_input = cx.new(|cx| TextInput::new(t("skills.new.desc_placeholder"), cx));
-        let subs = vec![
-            cx.subscribe(&new_name_input, |this, _, ev: &TextInputEvent, cx| {
-                if matches!(ev, TextInputEvent::Submit) {
-                    this.submit_new(cx);
-                }
-            }),
-            cx.subscribe(&new_desc_input, |this, _, ev: &TextInputEvent, cx| {
-                if matches!(ev, TextInputEvent::Submit) {
-                    this.submit_new(cx);
-                }
-            }),
+        let new_desc_input = cx.new(TextArea::new);
+        let new_hint_input = cx.new(|cx| TextInput::new(t("skills.new.hint_placeholder"), cx));
+        let new_tools_input = cx.new(|cx| TextInput::new(t("skills.new.tools_placeholder"), cx));
+        let new_instructions_input = cx.new(TextArea::new);
+        let mut subs = vec![
             cx.subscribe(&args_input, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Submit) {
                     this.save_args(cx);
@@ -325,6 +369,22 @@ impl SkillsPage {
                 }
             }),
         ];
+        for input in [&new_name_input, &new_hint_input, &new_tools_input] {
+            subs.push(cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Submit) {
+                    this.submit_new(cx);
+                }
+            }));
+        }
+        for area in [&new_desc_input, &new_instructions_input] {
+            // The box grows with the text, so the page repaints with the area.
+            subs.push(cx.observe(area, |_, _, cx| cx.notify()));
+            subs.push(cx.subscribe(area, |this, _, ev: &TextAreaEvent, cx| {
+                if matches!(ev, TextAreaEvent::Save | TextAreaEvent::Submit) {
+                    this.submit_new(cx);
+                }
+            }));
+        }
         Self {
             scrollbar: Scrollbar::new(),
             stores,
@@ -336,6 +396,13 @@ impl SkillsPage {
             installed_filter_input,
             new_name_input,
             new_desc_input,
+            new_hint_input,
+            new_tools_input,
+            new_instructions_input,
+            new_model: 0,
+            new_effort: 0,
+            new_menu: None,
+            new_manual_only: false,
             new_error: None,
             install_global: false,
             confirm_remove: None,
@@ -552,61 +619,213 @@ impl SkillsPage {
         self.stores.skills.update(cx, |s, cx| s.add_repo(repo, cx));
     }
 
+    fn new_draft(&self, cx: &gpui::App) -> SkillDraft {
+        SkillDraft {
+            name: self.new_name_input.read(cx).value().trim().to_string(),
+            description: self.new_desc_input.read(cx).value(),
+            argument_hint: self.new_hint_input.read(cx).value().to_string(),
+            allowed_tools: self.new_tools_input.read(cx).value().to_string(),
+            model: (self.new_model > 0).then(|| MODEL_CHOICES[self.new_model]),
+            effort: (self.new_effort > 0).then(|| BARE_EFFORTS[self.new_effort]),
+            manual_only: self.new_manual_only,
+            instructions: self.new_instructions_input.read(cx).value(),
+        }
+    }
+
+    pub fn has_draft(&self, cx: &gpui::App) -> bool {
+        let draft = self.new_draft(cx);
+        [
+            &draft.name,
+            &draft.description,
+            &draft.argument_hint,
+            &draft.allowed_tools,
+            &draft.instructions,
+        ]
+        .iter()
+        .any(|text| !text.trim().is_empty())
+    }
+
+    fn clear_new(&mut self, cx: &mut Context<Self>) {
+        for input in [
+            &self.new_name_input,
+            &self.new_hint_input,
+            &self.new_tools_input,
+        ] {
+            input.update(cx, |i, cx| i.set_value("", cx));
+        }
+        for area in [&self.new_desc_input, &self.new_instructions_input] {
+            area.update(cx, |a, cx| a.set_value("", cx));
+        }
+        self.new_model = 0;
+        self.new_effort = 0;
+        self.new_menu = None;
+        self.new_manual_only = false;
+        self.new_error = None;
+    }
+
     fn submit_new(&mut self, cx: &mut Context<Self>) {
-        let name = self.new_name_input.read(cx).value().trim().to_string();
-        let desc = self.new_desc_input.read(cx).value().trim().to_string();
+        let draft = self.new_draft(cx);
+        let name = draft.name.clone();
         let project = self.stores.skills.read(cx).project.clone();
         let project_id = self.stores.projects.read(cx).selected.clone();
         let (Some(project), Some(project_id)) = (project, project_id) else {
             return;
         };
+        let desc_chars = collapse_whitespace(&draft.description).chars().count();
         let error = if name.is_empty() {
             Some(t("skills.new.err_empty"))
         } else if !valid_skill_name(&name) {
             Some(t("skills.new.err_invalid"))
-        } else if desc.is_empty() {
+        } else if desc_chars == 0 {
             Some(t("skills.new.err_desc"))
+        } else if desc_chars > DESC_MAX_CHARS {
+            Some(t_args(
+                "skills.new.err_desc_long",
+                &[
+                    ("n", &desc_chars.to_string()),
+                    ("max", &DESC_MAX_CHARS.to_string()),
+                ],
+            ))
         } else {
             None
         };
         if let Some(e) = error {
-            self.new_error = Some(e.to_string());
+            self.new_error = Some(e);
             cx.notify();
             return;
         }
         let dir = project.join(".claude").join("skills").join(&name);
         if dir.exists() {
-            self.new_error = Some(t("skills.new.err_exists").to_string());
+            self.new_error = Some(t("skills.new.err_exists"));
             cx.notify();
             return;
         }
-        let quoted = serde_json::to_string(&desc).unwrap_or_else(|_| format!("\"{desc}\""));
-        let body = format!("---\nname: {name}\ndescription: {quoted}\n---\n\n# {name}\n");
-        let written =
-            std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("SKILL.md"), body));
+        let written = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join("SKILL.md"), draft.to_markdown()));
         if let Err(e) = written {
-            self.new_error =
-                Some(t_args("skills.new.err_write", &[("error", &e.to_string())]).to_string());
+            self.new_error = Some(t_args("skills.new.err_write", &[("error", &e.to_string())]));
             cx.notify();
             return;
         }
-        self.new_error = None;
-        self.new_name_input.update(cx, |i, cx| i.set_value("", cx));
-        self.new_desc_input.update(cx, |i, cx| i.set_value("", cx));
+        // Before `Navigate`, or leaving would ask to discard what was just saved.
+        self.clear_new(cx);
         self.stores.skills.update(cx, |s, cx| s.refresh(cx));
         cx.emit(Navigate(Route::SkillEditor(project_id, name)));
     }
 
+    fn new_dropdown(
+        &self,
+        id: &'static str,
+        menu: NewMenu,
+        labels: Vec<SharedString>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (toggle, select) = (cx.entity(), cx.entity());
+        dropdown(
+            id,
+            labels,
+            selected,
+            self.new_menu == Some(menu),
+            move |open, _, cx| {
+                toggle.update(cx, |this, cx| {
+                    // Opening one list closes the other, whose own close may arrive later.
+                    if open {
+                        this.new_menu = Some(menu);
+                    } else if this.new_menu == Some(menu) {
+                        this.new_menu = None;
+                    }
+                    cx.notify();
+                });
+            },
+            move |i, _, cx| {
+                select.update(cx, |this, cx| {
+                    match menu {
+                        NewMenu::Model => this.new_model = i,
+                        NewMenu::Effort => this.new_effort = i,
+                    }
+                    this.new_menu = None;
+                    cx.notify();
+                });
+            },
+        )
+    }
+
     fn new_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let error = self.new_error.clone();
+        let choices = |values: &[&str], label: fn(&str) -> SharedString| {
+            std::iter::once(t("skills.new.default").into())
+                .chain(values[1..].iter().map(|v| label(v)))
+                .collect()
+        };
+        let models = choices(&MODEL_CHOICES, model_name);
+        let efforts = choices(&BARE_EFFORTS, |level| capitalize(level).into());
+        let model = self.new_dropdown("new-model", NewMenu::Model, models, self.new_model, cx);
+        let effort = self.new_dropdown("new-effort", NewMenu::Effort, efforts, self.new_effort, cx);
+        let page = cx.entity();
+        let pair = || div().flex().items_start().gap(px(12.0));
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .max_w(px(520.0))
-            .child(group_heading(t("skills.new.title"), 0).into_any_element())
-            .child(div().flex().child(field(&self.new_name_input)))
-            .child(div().flex().child(field(&self.new_desc_input)))
+            .gap(px(12.0))
+            .max_w(px(640.0))
+            .child(
+                div()
+                    .mt(px(6.0))
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(t("skills.new.title")),
+            )
+            .child(labelled(
+                t("skills.new.name"),
+                None,
+                div().flex().child(field(&self.new_name_input)),
+            ))
+            .child(labelled(
+                t("skills.new.desc"),
+                Some(t("skills.new.desc_hint")),
+                area_box(&self.new_desc_input, DESC_ROWS, cx),
+            ))
+            .child(
+                pair()
+                    .child(
+                        labelled(
+                            t("skills.new.hint"),
+                            None,
+                            div().flex().child(field(&self.new_hint_input)),
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        labelled(
+                            t("skills.new.tools"),
+                            Some(t("skills.new.tools_hint")),
+                            div().flex().child(field(&self.new_tools_input)),
+                        )
+                        .flex_1(),
+                    ),
+            )
+            .child(
+                pair()
+                    .child(labelled(t("skills.new.model"), None, model).flex_1())
+                    .child(labelled(t("skills.new.effort"), None, effort).flex_1()),
+            )
+            .child(div().flex().child(checkbox(
+                "new-manual-only",
+                t("skills.new.manual_only"),
+                self.new_manual_only,
+                move |checked, _, cx| {
+                    page.update(cx, |this, cx| {
+                        this.new_manual_only = checked;
+                        cx.notify();
+                    });
+                },
+            )))
+            .child(labelled(
+                t("skills.new.instructions"),
+                Some(t("skills.new.instructions_hint")),
+                area_box(&self.new_instructions_input, INSTRUCTIONS_ROWS, cx),
+            ))
             .when_some(error, |s, e| {
                 s.child(
                     div()
@@ -1507,7 +1726,8 @@ impl Render for SkillsPage {
         }
         for (input, key) in [
             (&self.new_name_input, "skills.new.name_placeholder"),
-            (&self.new_desc_input, "skills.new.desc_placeholder"),
+            (&self.new_hint_input, "skills.new.hint_placeholder"),
+            (&self.new_tools_input, "skills.new.tools_placeholder"),
         ] {
             input.update(cx, |i, _| i.set_placeholder(t(key)));
         }
