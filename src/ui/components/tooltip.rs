@@ -23,6 +23,7 @@ impl Render for Tooltip {
                     .border_1()
                     .border_color(theme::border_subtle())
                     .bg(theme::bg_menu())
+                    .shadow(theme::shadow_float())
                     .font_family(theme::FONT)
                     .text_size(px(11.5))
                     .text_color(theme::text())

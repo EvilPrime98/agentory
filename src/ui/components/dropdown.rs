@@ -117,6 +117,7 @@ fn popup_list(
         .border_1()
         .border_color(theme::border_subtle())
         .bg(theme::bg_modal())
+        .shadow(theme::shadow_float())
         .on_mouse_down_out(move |_, window, cx| on_toggle(false, window, cx))
         .children(labels.into_iter().enumerate().map(|(i, label)| {
             let on_select = on_select.clone();

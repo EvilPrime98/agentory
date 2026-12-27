@@ -2,8 +2,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    ColorExt, Div, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement, ScrollHandle, StatefulInteractiveElement, Styled, canvas, div, px,
+    ColorExt, Div, InteractiveElement, IntoElement, ListState, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, ScrollHandle, StatefulInteractiveElement, Styled, canvas, div,
+    point, px,
 };
 
 use crate::ui::theme;
@@ -11,9 +12,64 @@ use crate::ui::theme;
 const MIN_THUMB: f32 = 24.0;
 const TRACK_W: f32 = 8.0;
 
+/// Something with a vertical scroll position: offsets run from `-max` to 0.
+pub trait Scroll: Clone + 'static {
+    fn view(&self) -> f32;
+    fn max(&self) -> f32;
+    fn offset(&self) -> f32;
+    fn set(&self, offset: f32);
+    fn drag(&self, _started: bool) {}
+}
+
+impl Scroll for ScrollHandle {
+    fn view(&self) -> f32 {
+        f32::from(self.bounds().size.height)
+    }
+
+    fn max(&self) -> f32 {
+        f32::from(self.max_offset().y)
+    }
+
+    fn offset(&self) -> f32 {
+        f32::from(ScrollHandle::offset(self).y)
+    }
+
+    fn set(&self, offset: f32) {
+        let mut p = ScrollHandle::offset(self);
+        p.y = px(offset);
+        self.set_offset(p);
+    }
+}
+
+impl Scroll for ListState {
+    fn view(&self) -> f32 {
+        f32::from(self.viewport_bounds().size.height)
+    }
+
+    fn max(&self) -> f32 {
+        f32::from(self.max_offset_for_scrollbar().y)
+    }
+
+    fn offset(&self) -> f32 {
+        f32::from(self.scroll_px_offset_for_scrollbar().y)
+    }
+
+    fn set(&self, offset: f32) {
+        self.set_offset_from_scrollbar(point(px(0.0), px(offset)));
+    }
+
+    fn drag(&self, started: bool) {
+        if started {
+            self.scrollbar_drag_started();
+        } else {
+            self.scrollbar_drag_ended();
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-pub struct Scrollbar {
-    handle: ScrollHandle,
+pub struct Scrollbar<S: Scroll = ScrollHandle> {
+    handle: S,
     drag: Rc<Cell<Option<f32>>>,
     track_top: Rc<Cell<f32>>,
     target: Option<Rc<Cell<f32>>>,
@@ -56,14 +112,27 @@ impl Scrollbar {
             )
             .children(self.bar())
     }
+}
 
+impl Scrollbar<ListState> {
+    pub fn for_list(state: ListState) -> Self {
+        Self {
+            handle: state,
+            drag: Rc::default(),
+            track_top: Rc::default(),
+            target: None,
+        }
+    }
+}
+
+impl<S: Scroll> Scrollbar<S> {
     pub fn bar(&self) -> Option<gpui::Stateful<Div>> {
-        let view = f32::from(self.handle.bounds().size.height);
-        let max = f32::from(self.handle.max_offset().y);
+        let view = self.handle.view();
+        let max = self.handle.max();
         if max <= 0.0 || view <= 0.0 {
             return None;
         }
-        let (top, height) = thumb(view, max, f32::from(self.handle.offset().y));
+        let (top, height) = thumb(view, max, self.handle.offset());
         let dragging = self.drag.get().is_some();
 
         let down = self.clone();
@@ -81,13 +150,14 @@ impl Scrollbar {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let y = f32::from(ev.position.y) - down.track_top.get();
-                    let (top, height) = thumb(view, max, f32::from(down.handle.offset().y));
+                    let (top, height) = thumb(view, max, down.handle.offset());
                     let grab = if y >= top && y <= top + height {
                         y - top
                     } else {
                         height / 2.0
                     };
                     down.drag.set(Some(grab));
+                    down.handle.drag(true);
                     down.scroll_to(y, grab, view, max);
                     window.refresh();
                     cx.stop_propagation();
@@ -102,8 +172,8 @@ impl Scrollbar {
                                     return;
                                 }
                                 let Some(grab) = bar.drag.get() else { return };
-                                let view = f32::from(bar.handle.bounds().size.height);
-                                let max = f32::from(bar.handle.max_offset().y);
+                                let view = bar.handle.view();
+                                let max = bar.handle.max();
                                 let y = f32::from(ev.position.y) - bar.track_top.get();
                                 bar.scroll_to(y, grab, view, max);
                                 window.refresh();
@@ -111,6 +181,7 @@ impl Scrollbar {
                             let bar = up_bar.clone();
                             window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
                                 if phase.bubble() && bar.drag.take().is_some() {
+                                    bar.handle.drag(false);
                                     window.refresh();
                                 }
                             });
@@ -145,9 +216,7 @@ impl Scrollbar {
         let (_, height) = thumb(view, max, 0.0);
         let frac = ((y - grab) / (view - height).max(1.0)).clamp(0.0, 1.0);
         let offset = -frac * max;
-        let mut p = self.handle.offset();
-        p.y = px(offset);
-        self.handle.set_offset(p);
+        self.handle.set(offset);
         if let Some(target) = &self.target {
             target.set(offset);
         }

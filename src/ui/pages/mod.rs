@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod claude_settings;
 pub mod context;
 pub mod doc_preview;

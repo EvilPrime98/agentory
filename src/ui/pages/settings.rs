@@ -134,7 +134,7 @@ struct Capture {
     _intercept: Subscription,
 }
 
-fn capitalize(word: &str) -> String {
+pub(super) fn capitalize(word: &str) -> String {
     let mut c = word.chars();
     c.next().map_or(String::new(), |f| {
         f.to_uppercase().chain(c).collect::<String>()
@@ -184,6 +184,7 @@ fn list(rows: Vec<AnyElement>) -> gpui::Div {
         .flex_col()
         .rounded(px(10.0))
         .bg(theme::bg_panel())
+        .shadow(theme::shadow_raised())
         .border_1()
         .border_color(theme::border_subtle())
         .children(rows.into_iter().enumerate().map(|(i, row)| {
@@ -690,6 +691,13 @@ impl SettingsPage {
                 )
                 .into_any_element(),
                 checkbox(
+                    "pref-chimes",
+                    t("settings.sessions.chimes"),
+                    prefs.chimes,
+                    set(|p, v| p.chimes = v),
+                )
+                .into_any_element(),
+                checkbox(
                     "pref-ai-summaries",
                     t("settings.sessions.ai_summaries"),
                     prefs.ai_summaries,
@@ -1112,6 +1120,7 @@ impl SettingsPage {
             .min_h_0()
             .rounded(px(10.0))
             .bg(theme::bg_panel())
+            .shadow(theme::shadow_raised())
             .border_1()
             .border_color(theme::border_subtle())
             .child(self.project_list(cx))
@@ -1602,6 +1611,7 @@ impl SettingsPage {
                     .p(px(16.0))
                     .rounded(px(10.0))
                     .bg(theme::bg_panel())
+                    .shadow(theme::shadow_raised())
                     .border_1()
                     .border_color(theme::border_subtle())
                     .child(selfbuild_section::body(&self.stores, cx)),

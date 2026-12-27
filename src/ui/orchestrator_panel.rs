@@ -2,10 +2,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Context, Div, FontWeight,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, point, px,
-    relative,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px, relative,
 };
 
 use crate::i18n::{t, t_args};
@@ -48,36 +47,16 @@ pub struct OrchestratorPanel {
     fresh_armed: bool,
 }
 
-fn tint(color: gpui::Rgba, alpha: f32) -> gpui::Rgba {
-    gpui::Rgba {
-        alpha: color.alpha * alpha,
-        ..color
-    }
-}
-
-fn shadow(color: gpui::Rgba, y: f32, blur: f32) -> BoxShadow {
-    BoxShadow {
-        color: gpui::rgb_to_hsla(color),
-        offset: point(px(0.0), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(0.0),
-        inset: false,
-    }
-}
-
 /// Shared card chrome: a hairline border and two layered shadows, a tight contact one under a
 /// soft ambient one. While the mic is live the border takes the accent; the mic itself carries
 /// the rest of the signal, so the card adds no glow.
 fn surface(base: Div, live: bool) -> Div {
-    let shadows = vec![
-        shadow(tint(theme::float_shadow(), 0.7), 12.0, 36.0),
-        shadow(tint(theme::float_shadow(), 0.5), 1.0, 3.0),
-    ];
+    let shadows = vec![theme::shadow(0.7, 12.0, 36.0), theme::shadow(0.5, 1.0, 3.0)];
     base.occlude()
         .bg(theme::bg_chrome())
         .border_1()
         .border_color(if live {
-            tint(theme::accent(), 0.45)
+            theme::tint(theme::accent(), 0.45)
         } else {
             theme::border_subtle()
         })
@@ -124,8 +103,12 @@ fn icon_button(
         .cursor_pointer()
         .focusable()
         .tab_stop(true)
-        .when(tone == Tone::Active, |s| s.bg(tint(theme::accent(), 0.14)))
-        .when(tone == Tone::Warn, |s| s.bg(tint(theme::warning(), 0.14)))
+        .when(tone == Tone::Active, |s| {
+            s.bg(theme::tint(theme::accent(), 0.14))
+        })
+        .when(tone == Tone::Warn, |s| {
+            s.bg(theme::tint(theme::warning(), 0.14))
+        })
         .hover(|s| s.bg(theme::hover()))
         .active(|s| s.bg(theme::pressed()))
         .focus_visible(|s| s.border_color(theme::text()))
@@ -249,7 +232,7 @@ fn entry_row(entry: &Entry) -> Div {
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(8.0))
-            .bg(tint(theme::warning(), 0.12))
+            .bg(theme::tint(theme::warning(), 0.12))
             .text_color(theme::warning())
             .child(warning_icon())
             .child(text),
@@ -414,7 +397,7 @@ impl OrchestratorPanel {
                     } else if framed {
                         theme::border_subtle()
                     } else {
-                        tint(theme::border_subtle(), 0.0)
+                        theme::tint(theme::border_subtle(), 0.0)
                     })
                     .bg(if live {
                         theme::accent()
@@ -422,7 +405,7 @@ impl OrchestratorPanel {
                         theme::bg_app()
                     })
                     .shadow(if framed && !live {
-                        vec![shadow(tint(theme::float_shadow(), 0.5), 2.0, 6.0)]
+                        vec![theme::shadow(0.5, 2.0, 6.0)]
                     } else {
                         Vec::new()
                     })

@@ -135,7 +135,7 @@ fn day(iso: &str) -> &str {
 }
 
 fn byline(key: &str, author: &str, created_at: &str) -> String {
-    let Some(ms) = crate::backend::spm::doctor::parse_ms(created_at) else {
+    let Some(ms) = claude_spm::parse_ms(created_at) else {
         return author.to_string();
     };
     let now = std::time::SystemTime::now()
@@ -338,6 +338,7 @@ impl GithubPage {
                             i,
                             "issue",
                             f,
+                            None,
                             cx.listener(move |this, _, _, cx| {
                                 cx.emit(Navigate(Route::DocPreview(
                                     this.project_id.clone(),
@@ -1238,7 +1239,8 @@ impl GithubPage {
             .rounded(px(6.0))
             .border_1()
             .border_color(theme::border_subtle())
-            .bg(theme::bg_app())
+            .bg(theme::bg_panel())
+            .shadow(theme::shadow_raised())
     }
 
     fn placeholder(content: impl IntoElement) -> AnyElement {
@@ -1899,8 +1901,15 @@ impl GithubPage {
         }
     }
 
-    fn guide(&self, setup: &Setup) -> AnyElement {
+    fn guide(&self, setup: &Setup, cx: &Context<Self>) -> AnyElement {
+        let own_account = self
+            .stores
+            .projects
+            .read(cx)
+            .get(&self.project_id)
+            .is_some_and(|p| p.github_account.is_some());
         let key = match setup {
+            Setup::NotAuthenticated if own_account => "github.guide.account_unavailable",
             Setup::NotInstalled => "github.guide.not_installed",
             Setup::NotAuthenticated => "github.guide.not_authenticated",
             _ => "github.guide.no_remote",
@@ -1923,7 +1932,7 @@ impl Render for GithubPage {
                 .child(self.right_pane(window, cx))
                 .into_any_element(),
             Some(Setup::NoRemote) => self.local_issues_view(cx),
-            Some(other) => self.guide(other),
+            Some(other) => self.guide(other, cx),
         };
         div()
             .flex()

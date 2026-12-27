@@ -1,6 +1,6 @@
 [package]
 name = "agentory"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Multi-session Claude Code host with skill management"
 license = "GPL-3.0-or-later"
@@ -17,20 +17,21 @@ speech = ["dep:sherpa-onnx", "dep:cpal"]
 gpui-ce = "0.2.2"
 gpui_ce_platform = "0.1.0"
 anyhow = "1"
+claude-spm = { git = "https://github.com/EvilPrime98/claude-spm", rev = "3be15ce20153cd4091e3d111600fa934fb19defd" }
 dirs = "6"
+donechime = { git = "https://github.com/EvilPrime98/donechime", rev = "cf73a7e15ed8b59bf20bf1fe42a5134d323f139b" }
 futures-channel = "0.3"
 futures-util = "0.3"
 getrandom = "0.3"
 open = "5"
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rfd = "0.15"
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
-sha1 = "0.10"
 sha2 = "0.10"
 sys-locale = "0.3"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }

@@ -197,6 +197,7 @@ impl Render for ConfirmHost {
                     .max_w_full()
                     .p(px(20.0))
                     .bg(theme::bg_modal())
+                    .shadow(theme::shadow_modal())
                     .border_1()
                     .border_color(theme::border_subtle())
                     .rounded(px(14.0))

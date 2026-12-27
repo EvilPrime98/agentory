@@ -9,7 +9,7 @@ use crate::ui::theme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
-    /// Outlined accent; the confirm button in dialogs (`classic`).
+    /// Solid accent; the confirm button in dialogs (`classic`).
     Classic,
     Secondary,
     #[allow(dead_code)]
@@ -42,13 +42,14 @@ pub fn button(
         .child(label.into());
     match variant {
         ButtonVariant::Classic => base
-            .text_color(theme::accent())
-            .border_2()
-            .border_color(theme::accent())
-            .hover(|s| s.bg(theme::accent()).text_color(theme::on_accent()))
-            .active(|s| s.bg(theme::accent()).text_color(theme::on_accent())),
+            .bg(theme::accent())
+            .text_color(theme::on_accent())
+            .shadow(theme::shadow_control())
+            .hover(|s| s.bg(theme::accent_hover()))
+            .active(|s| s.bg(theme::accent()).shadow(Vec::new())),
         ButtonVariant::Secondary => base
             .bg(theme::bg_panel())
+            .shadow(theme::shadow_control())
             .border_color(theme::border_subtle())
             .text_color(theme::text())
             .hover(|s| {

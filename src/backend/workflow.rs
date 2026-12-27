@@ -387,6 +387,7 @@ pub async fn run_step(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    cmd.envs(crate::backend::account::env_for_dir(dir).await);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
 

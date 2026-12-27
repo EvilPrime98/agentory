@@ -18,7 +18,6 @@ use gpui::{
 use super::office_anim::{DUR, SCENE_PAD, Tween, cols_for, ease_out, fade};
 use super::office_art::{self, Action, CELL_H, CELL_W, LABEL_Y, Placed, WorkerView};
 use crate::backend::gh;
-use crate::backend::spm::store::parse_skill;
 use crate::backend::tasks::{self, Plan, Task, TaskStatus};
 use crate::backend::transcripts::{ChatItem, Tail};
 use crate::i18n::{t, t_args};
@@ -35,6 +34,7 @@ use crate::ui::components::spinner::spinner;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::shell::sidebar::status_color;
 use crate::ui::{theme, toast};
+use claude_spm::parse_skill;
 
 /// Fixed animation timestep (8 frames per second: it is pixel art).
 const FRAME: Duration = Duration::from_millis(125);
@@ -154,6 +154,7 @@ impl Feed {
                 self.open.retain(|t| t.id != id);
                 return;
             }
+            _ => return,
         };
         self.recent.push_back(line);
         if self.recent.len() > RECENT_KEPT {
@@ -2058,6 +2059,7 @@ mod tests {
             id: id.into(),
             text: String::new(),
             is_error: false,
+            extra: None,
         }
     }
 

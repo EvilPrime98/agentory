@@ -1,5 +1,7 @@
 #[cfg(feature = "speech")]
 pub mod audio;
+pub mod chime;
+pub mod hooks;
 pub mod logging;
 pub mod notify;
 pub mod pty;

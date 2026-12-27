@@ -1047,6 +1047,7 @@ impl ClaudeSettingsPage {
                 .border_1()
                 .border_color(theme::border_subtle())
                 .bg(theme::bg_modal())
+                .shadow(theme::shadow_float())
                 .children(matches.into_iter().map(|variable| {
                     let name = variable.name.as_str();
                     div()
@@ -1353,6 +1354,7 @@ impl ClaudeSettingsPage {
                     .flex_col()
                     .rounded(px(10.0))
                     .bg(theme::bg_panel())
+                    .shadow(theme::shadow_raised())
                     .border_1()
                     .border_color(theme::border_subtle())
                     .children(cards)

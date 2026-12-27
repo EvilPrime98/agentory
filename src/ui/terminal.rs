@@ -696,8 +696,13 @@ impl Terminal {
         }
     }
 
+    /// Has the program asked for bracketed paste? Claude Code does once it reads its input.
+    pub fn bracketed_paste(&self) -> bool {
+        lock(&self.parser).screen().bracketed_paste()
+    }
+
     pub fn paste(&mut self, text: &str) {
-        let bracketed = lock(&self.parser).screen().bracketed_paste();
+        let bracketed = self.bracketed_paste();
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         if bracketed {
             self.send(format!("\x1b[200~{text}\x1b[201~").as_bytes());

@@ -2,35 +2,41 @@
 //! the hooks (see `platform::status`).
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Window};
 
 use crate::app::AppRoot;
+use crate::backend::account::{self, Profile};
 use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
 use crate::backend::transcripts;
 use crate::i18n::{t, t_args};
 use crate::model::{HookEvent, Project, SessionStatus, new_id};
+use crate::platform::hooks::{self, Decision};
 use crate::platform::pty::{self, SpawnSpec};
 use crate::platform::shells::{self, Shell};
-use crate::platform::{notify, status};
+use crate::platform::{chime, notify, status};
 use crate::route::Route;
 use crate::runtime;
+use crate::selfbuild::preflight::augmented_path;
 use crate::selfbuild::upstream;
 use crate::state::Stores;
 use crate::state::focus::{FocusSignal, Item, Waiting};
+use crate::state::live::Live;
 use crate::state::prefs::{Prefs, SessionView};
-use crate::ui::chat::{Prompt, detect_prompt};
+use crate::ui::chat::{Prompt, detect_prompt, dialog_open};
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::terminal::{Terminal, TerminalExited, TerminalTitle};
 use crate::ui::toast;
+use futures_util::StreamExt as _;
 
 pub const PROJECT_ENV: &str = "AGENTORY_PROJECT";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_TITLE_CHARS: usize = 40;
-const PREFILL_DELAY: Duration = Duration::from_millis(2500);
+const PREFILL_TIMEOUT: Duration = Duration::from_millis(2500);
+const PREFILL_POLL: Duration = Duration::from_millis(25);
 const SUBMIT_DELAY: Duration = Duration::from_millis(400);
 
 pub fn new_uuid() -> String {
@@ -130,6 +136,12 @@ impl SessionKind {
     }
 }
 
+#[derive(Clone)]
+enum GhAccount {
+    Untouched,
+    Project(Profile),
+}
+
 pub struct Session {
     pub id: String,
     pub kind: SessionKind,
@@ -145,7 +157,9 @@ pub struct Session {
     pub status: SessionStatus,
     applied_event_at: Option<SystemTime>,
     answers_when_asked: Option<u64>,
+    gh_account: GhAccount,
     pub terminal: Entity<Terminal>,
+    pub live: Entity<Live>,
     _exit_sub: Subscription,
     _title_sub: Subscription,
 }
@@ -158,6 +172,7 @@ pub struct SessionsStore {
     /// Whether the app window is in the foreground (toasts go to Windows when it is not).
     pub app_active: bool,
     pub page_visible: bool,
+    hooks: Option<hooks::Server>,
 }
 
 impl EventEmitter<FocusSignal> for SessionsStore {}
@@ -180,7 +195,25 @@ impl SessionsStore {
             }
         })
         .detach();
+        let hooks = match hooks::serve() {
+            Ok((server, mut events)) => {
+                cx.spawn(async move |this, cx| {
+                    while let Some(event) = events.next().await {
+                        if this.update(cx, |s, cx| s.on_hook(event, cx)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                Some(server)
+            }
+            Err(e) => {
+                tracing::error!("approvals stay in the terminal, no hook endpoint: {e}");
+                None
+            }
+        };
         Self {
+            hooks,
             items: Vec::new(),
             active: None,
             revision: 0,
@@ -204,13 +237,26 @@ impl SessionsStore {
         let Some(terminal) = self.get(id).map(|s| s.terminal.clone()) else {
             return;
         };
+        // Claude Code enters shell mode only when `!` arrives on its own.
+        let (shell, text) = match text.strip_prefix('!') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
         let body = if text.contains('\n') {
             format!("\x1b[200~{text}\x1b[201~")
         } else {
             text.to_string()
         };
-        terminal.update(cx, |t, _| t.send(body.as_bytes()));
+        if shell {
+            terminal.update(cx, |t, _| t.send(b"!"));
+        } else {
+            terminal.update(cx, |t, _| t.send(body.as_bytes()));
+        }
         cx.spawn(async move |_, cx| {
+            if shell {
+                cx.background_executor().timer(SUBMIT_DELAY).await;
+                terminal.update(cx, |t, _| t.send(body.as_bytes()));
+            }
             cx.background_executor().timer(SUBMIT_DELAY).await;
             terminal.update(cx, |t, _| t.send(b"\r"));
         })
@@ -285,6 +331,13 @@ impl SessionsStore {
         })
     }
 
+    pub fn on_other_account(&self, project_id: &str, profile: &Profile) -> usize {
+        self.for_project(project_id)
+            .filter(|s| s.status != SessionStatus::Exited)
+            .filter(|s| matches!(&s.gh_account, GhAccount::Project(p) if p != profile))
+            .count()
+    }
+
     /// Start a session. `id` is shared with the worktree (if any) so both are easy to correlate.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -297,7 +350,9 @@ impl SessionsStore {
         input: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.start_resuming(project, id, worktree, kind, prefs, input, None, false, cx)
+        self.start_resuming(
+            project, id, worktree, kind, prefs, input, None, None, false, false, cx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -309,14 +364,16 @@ impl SessionsStore {
         kind: SessionKind,
         prefs: &Prefs,
         input: Option<String>,
+        model: Option<String>,
         resume_id: Option<String>,
+        fork: bool,
         bare: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let cwd = worktree
             .as_ref()
             .map_or_else(|| project.path.clone(), |w| w.path.clone());
-        let claude_id = resume_id.clone().unwrap_or_else(new_uuid);
+        let claude_id = resume_id.clone().filter(|_| !fork).unwrap_or_else(new_uuid);
         let (program, args) = if std::env::var_os("AGENTORY_SHELL").is_some() {
             // Dev aid: a plain shell instead of Claude.
             ("powershell.exe".to_string(), Vec::new())
@@ -327,7 +384,11 @@ impl SessionsStore {
                     prefs.program()
                 )
             })?;
-            let settings = status::write_settings(&id, bare)
+            let target = self
+                .hooks
+                .as_ref()
+                .and_then(|h| h.register(&id).inspect_err(|e| tracing::warn!("{e}")).ok());
+            let settings = status::write_settings(&id, bare, target.as_ref())
                 .map_err(|e| format!("could not write the hook settings: {e}"))?;
             let mut args = vec![
                 "--settings".to_string(),
@@ -337,7 +398,7 @@ impl SessionsStore {
                 let prompt = status::write_system_prompt(&id, &prefs.bare_system_prompt)
                     .map_err(|e| format!("could not write the system prompt: {e}"))?;
                 args.extend(bare_args(&prompt, prefs));
-                if resume_id.is_none() {
+                if resume_id.is_none() || fork {
                     transcripts::mark_bare(&claude_id)
                         .map_err(|e| format!("could not remember the bare session: {e}"))?;
                 }
@@ -345,10 +406,18 @@ impl SessionsStore {
                 args.push("--append-system-prompt".to_string());
                 args.push(crate::cli::AGENT_PROMPT.to_string());
             }
+            if let Some(model) = model {
+                args.push("--model".to_string());
+                args.push(model);
+            }
             if let Some(resume) = &resume_id {
                 args.push("--resume".to_string());
                 args.push(resume.clone());
-            } else {
+            }
+            if fork {
+                args.push("--fork-session".to_string());
+            }
+            if resume_id.is_none() || fork {
                 args.push("--session-id".to_string());
                 args.push(claude_id.clone());
             }
@@ -365,10 +434,15 @@ impl SessionsStore {
         if let Some(path) = path_with_shim_dir() {
             env.push(("PATH".into(), path));
         }
+        if prefs.chimes {
+            env.push((chime::HOOKS_OFF_ENV.into(), "1".into()));
+        }
         if prefs.fullscreen_agents {
             env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
             env.push(("CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT".into(), "1".into()));
         }
+        let profile = Profile::of(project);
+        env.extend(account::env_blocking(&profile));
         let spawned = pty::spawn(SpawnSpec {
             program,
             args,
@@ -412,13 +486,15 @@ impl SessionsStore {
             name,
             cwd,
             worktree,
-            resume_id,
+            resume_id: resume_id.filter(|_| !fork),
             claude_id: Some(claude_id),
             view: prefs.default_view,
             status: SessionStatus::Starting,
             applied_event_at: None,
             answers_when_asked: None,
+            gh_account: GhAccount::Project(profile),
             terminal,
+            live: cx.new(|_| Live::default()),
             _exit_sub: exit_sub,
             _title_sub: title_sub,
         });
@@ -435,14 +511,19 @@ impl SessionsStore {
         Ok(())
     }
 
-    /// Type `text` into the agent's input without submitting it. No hook fires at startup, so
-    /// give Claude a moment to draw its prompt first (early bytes are queued by the PTY anyway).
+    /// Type `text` into the agent's input, and submit it if it ends in `\r`. Waits until the
+    /// terminal turns on bracketed paste, or `PREFILL_TIMEOUT` for one that never does.
     pub fn prefill(&self, id: &str, text: String, cx: &mut Context<Self>) {
         let Some(terminal) = self.get(id).map(|s| s.terminal.clone()) else {
             return;
         };
+        let deadline = Instant::now() + PREFILL_TIMEOUT;
         cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(PREFILL_DELAY).await;
+            while Instant::now() < deadline
+                && !terminal.read_with(cx, |t, _| t.bracketed_paste() || t.exited)
+            {
+                cx.background_executor().timer(PREFILL_POLL).await;
+            }
             let (body, submit) = match text.strip_suffix('\r') {
                 Some(body) => (body.to_string(), true),
                 None => (text, false),
@@ -465,13 +546,33 @@ impl SessionsStore {
         font_size: f32,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let account = GhAccount::Project(Profile::of(project));
+        self.open_shell(project, shell, cwd, font_size, account, cx)
+    }
+
+    fn open_shell(
+        &mut self,
+        project: &Project,
+        shell: &Shell,
+        cwd: PathBuf,
+        font_size: f32,
+        account: GhAccount,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let id = new_id("t");
         let (rows, cols) = (30, 100);
+        let env = match &account {
+            GhAccount::Project(profile) => account::env_blocking(profile),
+            GhAccount::Untouched => vec![(
+                "PATH".into(),
+                augmented_path().to_string_lossy().into_owned(),
+            )],
+        };
         let spawned = pty::spawn(SpawnSpec {
             program: shell.program.to_string_lossy().into_owned(),
             args: shell.args.clone(),
             cwd: cwd.clone(),
-            env: Vec::new(),
+            env,
             rows,
             cols,
         })
@@ -499,7 +600,9 @@ impl SessionsStore {
             status: SessionStatus::Starting,
             applied_event_at: None,
             answers_when_asked: None,
+            gh_account: account,
             terminal,
+            live: cx.new(|_| Live::default()),
             _exit_sub: exit_sub,
             _title_sub: title_sub,
         });
@@ -516,6 +619,9 @@ impl SessionsStore {
         let session = self.items.remove(ix);
         session.terminal.update(cx, |t, _| t.kill());
         status::cleanup(id);
+        if let Some(hooks) = &self.hooks {
+            hooks.unregister(id);
+        }
         if let Some(claude_id) = session.claude_id
             && self.find_conversation(&claude_id).is_none()
         {
@@ -615,6 +721,17 @@ impl SessionsStore {
             }
             _ => return,
         };
+        self.notify_user(id, name, message, title, cx);
+    }
+
+    fn notify_user(
+        &self,
+        id: &str,
+        name: &str,
+        message: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
         let enabled = cx
             .try_global::<Stores>()
             .is_some_and(|s| s.prefs.read(cx).prefs.notifications);
@@ -651,6 +768,16 @@ impl SessionsStore {
         }
     }
 
+    /// Unlike a toast, a chime also plays for the session on screen: the user may be looking away.
+    fn chime(event: donechime::Event, cx: &App) {
+        if cx
+            .try_global::<Stores>()
+            .is_some_and(|s| s.prefs.read(cx).prefs.chimes)
+        {
+            chime::play(event);
+        }
+    }
+
     /// Every tick: detect exited children and apply the newest hook event.
     fn poll(&mut self, cx: &mut Context<Self>) {
         let live: Vec<(String, Entity<Terminal>)> = self
@@ -670,6 +797,7 @@ impl SessionsStore {
             }
             self.follow_clear(&id, cx);
             self.check_answered(&id, cx);
+            self.check_requests(&id, cx);
             if let Some((event, at)) = status::read_event(&id) {
                 self.apply_event(&id, event, at, cx);
             }
@@ -688,6 +816,10 @@ impl SessionsStore {
         if let Some(old) = s.claude_id.replace(new_id) {
             cx.emit(FocusSignal::Handled { claude_id: old });
         }
+        s.live.update(cx, |live, cx| {
+            live.end_turn(SystemTime::now());
+            cx.notify();
+        });
         self.revision += 1;
         cx.notify();
     }
@@ -714,6 +846,17 @@ impl SessionsStore {
             return;
         }
         s.applied_event_at = Some(at);
+        if event == HookEvent::Notification && !s.live.read(cx).requests.is_empty() {
+            // The request already told the inbox, with more than the screen shows.
+            self.set_status(id, event.status(), cx);
+            return;
+        }
+        if event != HookEvent::Notification {
+            s.live.update(cx, |live, cx| {
+                live.end_turn(at);
+                cx.notify();
+            });
+        }
         s.answers_when_asked = None;
         let waiting = match event {
             HookEvent::UserPromptSubmit => {
@@ -722,12 +865,32 @@ impl SessionsStore {
                 }
                 None
             }
-            HookEvent::Stop => Some((Waiting::Finished, String::new())),
+            HookEvent::Stop => {
+                Self::chime(donechime::Event::Stop, cx);
+                Some((Waiting::Finished, String::new()))
+            }
+            HookEvent::StopFailure => {
+                Self::chime(donechime::Event::StopFailure, cx);
+                let name = s.name.clone();
+                s.status = event.status();
+                cx.notify();
+                self.notify_user(
+                    id,
+                    &name,
+                    "sessions.notify.failed",
+                    "sessions.notify.title.failed",
+                    cx,
+                );
+                return;
+            }
             HookEvent::Notification => {
                 let terminal = s.terminal.read(cx);
                 let dialog = detect_prompt(&terminal.screen_text());
                 let reminder = s.status == SessionStatus::Idle && dialog.is_none();
                 let answers = terminal.answers();
+                if !reminder {
+                    Self::chime(donechime::Event::Notification, cx);
+                }
                 (!reminder).then(|| {
                     s.answers_when_asked = Some(answers);
                     match dialog {
@@ -741,27 +904,171 @@ impl SessionsStore {
                 })
             }
         };
-        if let Some((kind, prompt)) = waiting
-            && let Some(claude_id) = s.claude_id.clone()
-        {
-            cx.emit(FocusSignal::Turn(Box::new(Item {
-                claude_id,
-                project_id: s.project_id.clone(),
-                session_name: s.name.clone(),
-                cwd: s.cwd.clone(),
-                kind,
-                prompt,
-                since_ms: 0,
-                goal: String::new(),
-                result: String::new(),
-                question: None,
-                summary: None,
-                ephemeral: s.kind == SessionKind::SelfModify,
-                turn: 0,
-                unsummarized: None,
-            })));
+        if let Some((kind, prompt)) = waiting {
+            s.tell_inbox(kind, prompt, cx);
         }
         self.set_status(id, event.status(), cx);
+    }
+
+    fn on_hook(&mut self, event: hooks::Event, cx: &mut Context<Self>) {
+        match event {
+            hooks::Event::Permission {
+                session,
+                tool,
+                input,
+                suggestions,
+                context_window,
+                reply,
+            } => {
+                let Some(s) = self.items.iter_mut().find(|s| s.id == session) else {
+                    return;
+                };
+                let answers = s.terminal.read(cx).answers();
+                let (kind, prompt) = describe_request(&tool, &input);
+                s.live.update(cx, |live, cx| {
+                    live.context_window = context_window.or(live.context_window);
+                    live.push(tool, input, suggestions, answers, reply);
+                    cx.notify();
+                });
+                s.answers_when_asked = Some(answers);
+                s.tell_inbox(kind, prompt, cx);
+                Self::chime(donechime::Event::Notification, cx);
+                self.set_status(&session, SessionStatus::NeedsInput, cx);
+            }
+            hooks::Event::Display {
+                session,
+                message_id,
+                delta,
+                context_window,
+            } => {
+                if let Some(s) = self.get(&session) {
+                    s.live.clone().update(cx, |live, cx| {
+                        live.context_window = context_window.or(live.context_window);
+                        live.write_stream(message_id, &delta);
+                        cx.notify();
+                    });
+                }
+            }
+        }
+    }
+
+    /// A click on a card: the only way a request gets a decision.
+    pub fn answer_request(
+        &mut self,
+        session_id: &str,
+        request: u64,
+        decision: Decision,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self.get(session_id).map(|s| s.live.clone()) else {
+            return;
+        };
+        let answered = live.update(cx, |live, cx| {
+            cx.notify();
+            live.answer(request, decision)
+        });
+        if answered {
+            self.requests_changed(session_id, cx);
+        }
+    }
+
+    /// The transcript shows `tool` got its result, so it was answered in the terminal.
+    pub fn settle_request(
+        &mut self,
+        session_id: &str,
+        tool: &str,
+        input: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self.get(session_id).map(|s| s.live.clone()) else {
+            return;
+        };
+        let settled = live.update(cx, |live, cx| {
+            let settled = live.settle(tool, input);
+            if settled {
+                cx.notify();
+            }
+            settled
+        });
+        if settled {
+            self.requests_changed(session_id, cx);
+        }
+    }
+
+    fn check_requests(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.get(id) else {
+            return;
+        };
+        if s.live.read(cx).requests.is_empty() {
+            return;
+        }
+        let terminal = s.terminal.read(cx);
+        let (answers, open) = (terminal.answers(), dialog_open(&terminal.screen_text()));
+        let gone = s.live.clone().update(cx, |live, cx| {
+            let gone = live.poll_screen(answers, open);
+            if gone {
+                cx.notify();
+            }
+            gone
+        });
+        if gone {
+            self.requests_changed(id, cx);
+        }
+    }
+
+    fn requests_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.items.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        if !s.live.read(cx).requests.is_empty() {
+            return;
+        }
+        s.answers_when_asked = None;
+        if let Some(claude_id) = s.claude_id.clone() {
+            cx.emit(FocusSignal::Handled { claude_id });
+        }
+        if s.status == SessionStatus::NeedsInput {
+            self.set_status(id, SessionStatus::Working, cx);
+        }
+    }
+}
+
+impl Session {
+    fn tell_inbox(&self, kind: Waiting, prompt: String, cx: &mut Context<SessionsStore>) {
+        let Some(claude_id) = self.claude_id.clone() else {
+            return;
+        };
+        cx.emit(FocusSignal::Turn(Box::new(Item {
+            claude_id,
+            project_id: self.project_id.clone(),
+            session_name: self.name.clone(),
+            cwd: self.cwd.clone(),
+            kind,
+            prompt,
+            since_ms: 0,
+            goal: String::new(),
+            result: String::new(),
+            question: None,
+            summary: None,
+            ephemeral: self.kind == SessionKind::SelfModify,
+            turn: 0,
+            unsummarized: None,
+        })));
+    }
+}
+
+fn describe_request(tool: &str, input: &serde_json::Value) -> (Waiting, String) {
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    match tool {
+        "AskUserQuestion" => (Waiting::Question, text(&input["questions"][0]["question"])),
+        "ExitPlanMode" => (Waiting::Question, t("chat.plan.title")),
+        _ => {
+            let what = ["command", "file_path", "url"]
+                .iter()
+                .find_map(|k| input[*k].as_str())
+                .unwrap_or_default();
+            (Waiting::Permission, format!("{tool}\n{what}"))
+        }
     }
 }
 
@@ -777,20 +1084,24 @@ pub fn begin_new(project_id: &str, cx: &mut App) {
 
 /// `begin_new`, with `input` typed (not submitted) into the new agent's prompt.
 pub fn begin_new_input(project_id: &str, input: Option<String>, cx: &mut App) {
+    begin_new_on(project_id, input, None, cx);
+}
+
+pub fn begin_new_on(project_id: &str, input: Option<String>, model: Option<String>, cx: &mut App) {
     let stores = cx.global::<Stores>().clone();
     let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
         return;
     };
     if !project.is_git_repo() {
-        launch(stores, project, false, input, cx);
+        launch(stores, project, false, input, model, cx);
         return;
     }
     if let Some(worktree) = project.use_worktree {
-        launch(stores, project, worktree, input, cx);
+        launch(stores, project, worktree, input, model, cx);
         return;
     }
     if !stores.prefs.read(cx).prefs.ask_worktree {
-        launch(stores, project, false, input, cx);
+        launch(stores, project, false, input, model, cx);
         return;
     }
     let options = ConfirmOptions::new(
@@ -812,7 +1123,7 @@ pub fn begin_new_input(project_id: &str, input: Option<String>, cx: &mut App) {
                 p.set_use_worktree(&project.id, Some(worktree), cx)
             });
         }
-        launch(stores, project, worktree, input, cx);
+        launch(stores, project, worktree, input, model, cx);
     });
 }
 
@@ -823,7 +1134,7 @@ pub fn begin_new_with(project_id: &str, worktree: bool, cx: &mut App) {
         return;
     };
     let worktree = worktree && project.is_git_repo();
-    launch(stores, project, worktree, None, cx);
+    launch(stores, project, worktree, None, None, cx);
 }
 
 pub fn begin_bare(project_id: &str, cx: &mut App) {
@@ -831,7 +1142,7 @@ pub fn begin_bare(project_id: &str, cx: &mut App) {
     let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
         return;
     };
-    spawn_session(&stores, &project, new_id("s"), None, None, true, cx);
+    spawn_session(&stores, &project, new_id("s"), None, None, None, true, cx);
 }
 
 /// Resume Claude session `resume_id` in `cwd` as a new agent session, or focus the one already
@@ -874,7 +1185,9 @@ pub fn resume(resume_id: &str, cwd: PathBuf, fallback_id: &str, cx: &mut App) ->
             SessionKind::Agent,
             &prefs,
             None,
+            None,
             Some(resume_id.to_string()),
+            false,
             transcripts::is_bare(resume_id),
             cx,
         )
@@ -891,6 +1204,44 @@ pub fn resume(resume_id: &str, cwd: PathBuf, fallback_id: &str, cx: &mut App) ->
             toast::error(cx, e);
             false
         }
+    }
+}
+
+pub fn fork(id: &str, cx: &mut App) {
+    let stores = cx.global::<Stores>().clone();
+    let Some((claude_id, project_id, cwd, bare)) = stores.sessions.read(cx).get(id).and_then(|s| {
+        Some((
+            s.claude_id.clone()?,
+            s.project_id.clone(),
+            s.cwd.clone(),
+            s.bare,
+        ))
+    }) else {
+        return;
+    };
+    let Some(mut project) = stores.projects.read(cx).get(&project_id).cloned() else {
+        return;
+    };
+    project.path = cwd;
+    let prefs = stores.prefs.read(cx).prefs.clone();
+    let result = stores.sessions.update(cx, |s, cx| {
+        s.start_resuming(
+            &project,
+            new_id("s"),
+            None,
+            SessionKind::Agent,
+            &prefs,
+            None,
+            None,
+            Some(claude_id),
+            true,
+            bare,
+            cx,
+        )
+    });
+    if let Err(e) = result {
+        tracing::error!("could not fork a session: {e}");
+        toast::error(cx, e);
     }
 }
 
@@ -948,6 +1299,42 @@ pub fn begin_shell(project_id: &str, shell: Option<&str>, dir: ShellDir, cx: &mu
             tracing::error!("could not open a terminal: {e}");
             toast::error(cx, e);
         }
+    }
+}
+
+/// A terminal running `gh auth login`. It gets no project account, which `gh` would refuse to
+/// sign in over.
+pub fn begin_gh_login(project_id: &str, cx: &mut App) {
+    let stores = cx.global::<Stores>().clone();
+    let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
+        return;
+    };
+    let prefs = stores.prefs.read(cx).prefs.clone();
+    // WSL has its own `gh`, whose accounts the app cannot see.
+    let mut shells = shells::detect();
+    shells.retain(|s| s.id != "wsl");
+    let Some(shell) = shells::pick(&shells, &prefs.last_shell) else {
+        toast::invalid(cx, t("sessions.no_shell"));
+        return;
+    };
+    let result = stores.sessions.update(cx, |s, cx| {
+        let cwd = project.path.clone();
+        s.open_shell(
+            &project,
+            shell,
+            cwd,
+            prefs.terminal_font_size,
+            GhAccount::Untouched,
+            cx,
+        )?;
+        if let Some(id) = s.active.clone() {
+            s.submit(&id, "gh auth login --hostname github.com", cx);
+        }
+        Ok::<_, String>(())
+    });
+    if let Err(e) = result {
+        tracing::error!("could not open a terminal: {e}");
+        toast::error(cx, e);
     }
 }
 
@@ -1017,11 +1404,15 @@ fn self_project(clone_dir: PathBuf) -> Project {
         path: clone_dir,
         use_worktree: Some(true),
         skill_args: Default::default(),
+        skill_models: Default::default(),
+        doc_models: Default::default(),
         default_shell: None,
         commands: Vec::new(),
         hidden_detected: Vec::new(),
         docs_dir: None,
         issues_dir: None,
+        github_account: None,
+        git_author: None,
     }
 }
 
@@ -1143,7 +1534,7 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
 /// session may appear only some time later.
 pub fn start_agent(project: Project, worktree: bool, cx: &mut App) -> String {
     let stores = cx.global::<Stores>().clone();
-    launch(stores, project, worktree, None, cx)
+    launch(stores, project, worktree, None, None, cx)
 }
 
 fn launch(
@@ -1151,12 +1542,13 @@ fn launch(
     project: Project,
     worktree: bool,
     input: Option<String>,
+    model: Option<String>,
     cx: &mut App,
 ) -> String {
     let id = new_id("s");
     let launched = id.clone();
     if !worktree {
-        spawn_session(&stores, &project, id, None, input, false, cx);
+        spawn_session(&stores, &project, id, None, input, model, false, cx);
         return launched;
     }
     toast::success(cx, t("sessions.worktree.creating"));
@@ -1174,7 +1566,7 @@ fn launch(
         })
         .await;
         cx.update(|cx| match result {
-            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, false, cx),
+            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, model, false, cx),
             Err(e) => toast::error(
                 cx,
                 t_args("sessions.worktree.failed", &[("error", &e.to_string())]),
@@ -1185,19 +1577,23 @@ fn launch(
     launched
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_session(
     stores: &Stores,
     project: &Project,
     id: String,
     worktree: Option<Worktree>,
     input: Option<String>,
+    model: Option<String>,
     bare: bool,
     cx: &mut App,
 ) {
     let prefs = stores.prefs.read(cx).prefs.clone();
     let result = stores.sessions.update(cx, |s, cx| {
         let kind = SessionKind::Agent;
-        s.start_resuming(project, id, worktree, kind, &prefs, input, None, bare, cx)
+        s.start_resuming(
+            project, id, worktree, kind, &prefs, input, model, None, false, bare, cx,
+        )
     });
     if let Err(e) = result {
         tracing::error!("could not start a session: {e}");

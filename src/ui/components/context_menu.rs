@@ -13,7 +13,8 @@ pub type MenuAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct MenuItem {
     pub id: ElementId,
-    pub icon: Icon,
+    /// `None` keeps the slot empty, so the labels stay aligned.
+    pub icon: Option<Icon>,
     pub label: SharedString,
     pub disabled: bool,
     pub on_click: MenuAction,
@@ -39,8 +40,8 @@ pub fn context_menu(
         .rounded(px(10.0))
         .border_1()
         .border_color(theme::border_strong())
-        .shadow_lg()
         .bg(theme::bg_menu())
+        .shadow(theme::shadow_float())
         .text_color(theme::text())
         .on_mouse_down_out(move |_, window, cx| out_close(window, cx))
         .on_key_down(move |e, window, cx| {
@@ -83,7 +84,12 @@ pub fn context_menu(
                             close(window, cx);
                         })
                 })
-                .child(icon(item.icon, px(14.0)).text_color(theme::text_muted()))
+                .child(match item.icon {
+                    Some(glyph) => icon(glyph, px(14.0))
+                        .text_color(theme::text_muted())
+                        .into_any_element(),
+                    None => div().flex_none().size(px(14.0)).into_any_element(),
+                })
                 .child(div().flex_1().child(item.label))
         }));
     deferred(

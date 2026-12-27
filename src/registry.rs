@@ -118,6 +118,12 @@ pub const SETTINGS: &[Setting] = &[
         description: "Toast when a session needs input or finishes.",
     },
     Setting {
+        key: "chimes",
+        field: "chimes",
+        kind: Kind::Bool,
+        description: "Play a sound when a session finishes, needs input or fails. Sounds and volume come from ~/.donechime.json.",
+    },
+    Setting {
         key: "ai-summaries",
         field: "aiSummaries",
         kind: Kind::Bool,

@@ -4,6 +4,7 @@ pub mod control_commands;
 pub mod dispatch;
 pub mod focus;
 pub mod git;
+pub mod live;
 pub mod orchestrator;
 pub mod plan;
 pub mod prefs;

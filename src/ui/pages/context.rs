@@ -455,7 +455,8 @@ impl ContextPage {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(theme::border_subtle())
-                    .bg(theme::bg_app())
+                    .bg(theme::bg_panel())
+                    .shadow(theme::shadow_raised())
                     .child(
                         self.text_scroll.pinned(
                             div()

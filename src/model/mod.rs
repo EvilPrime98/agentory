@@ -7,6 +7,34 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub const GLOBAL_ID: &str = "global";
 
+/// Models a session can start on. The first means "not set": Claude Code's settings decide.
+pub const MODEL_CHOICES: [&str; 5] = ["default", "fable", "opus", "sonnet", "haiku"];
+
+fn chosen_model(saved: &BTreeMap<String, String>, key: &str) -> Option<&'static str> {
+    let name = saved.get(key)?;
+    MODEL_CHOICES[1..].iter().copied().find(|m| m == name)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+impl GitAuthor {
+    /// `None` when the author is incomplete or git would not record it as typed.
+    pub fn parse(name: &str, email: &str) -> Option<Self> {
+        let (name, email) = (single_line(name), single_line(email));
+        let named = name.chars().any(char::is_alphanumeric);
+        let bracketed = [&name, &email].iter().any(|v| v.contains(['<', '>']));
+        let addressed = !email.contains(char::is_whitespace)
+            && email
+                .split_once('@')
+                .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty());
+        (named && !bracketed && addressed).then_some(Self { name, email })
+    }
+}
+
 /// A folder the user added to the sidebar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +53,11 @@ pub struct Project {
     pub use_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_args: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_models: BTreeMap<String, String>,
+    /// Keyed by the doc's path relative to the project.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub doc_models: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_shell: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -43,6 +76,18 @@ pub struct Project {
         skip_serializing_if = "Option::is_none"
     )]
     pub issues_dir: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "string_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub github_account: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "author_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub git_author: Option<GitAuthor>,
 }
 
 pub fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -51,12 +96,23 @@ pub fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>,
         .map(str::to_string))
 }
 
+/// A wrong shape reads as unset, so one bad entry does not lose the project list.
+fn author_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GitAuthor>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
 pub fn single_line(raw: &str) -> String {
     raw.split(['\r', '\n'])
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// What to save when `picked` is chosen for a skill that declares `declared`. `None` removes the
+/// entry, so the skill keeps following its file.
+pub fn skill_model_entry<'a>(picked: Option<&'a str>, declared: Option<&str>) -> Option<&'a str> {
+    (picked != declared).then(|| picked.unwrap_or(MODEL_CHOICES[0]))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,11 +177,15 @@ impl Project {
             path,
             use_worktree: None,
             skill_args: BTreeMap::new(),
+            skill_models: BTreeMap::new(),
+            doc_models: BTreeMap::new(),
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
             docs_dir: None,
             issues_dir: None,
+            github_account: None,
+            git_author: None,
         }
     }
 
@@ -144,6 +204,19 @@ impl Project {
         }
         self.custom_name = next;
         true
+    }
+
+    pub fn skill_model(&self, skill: &str, declared: Option<&str>) -> Option<String> {
+        if self.skill_models.get(skill).map(String::as_str) == Some(MODEL_CHOICES[0]) {
+            return None;
+        }
+        chosen_model(&self.skill_models, skill)
+            .or(declared)
+            .map(str::to_string)
+    }
+
+    pub fn doc_model(&self, path: &str) -> Option<&'static str> {
+        chosen_model(&self.doc_models, path)
     }
 
     pub fn folder_override(&self, folder: Folder) -> Option<&str> {
@@ -168,11 +241,15 @@ impl Project {
             path: dirs::home_dir().unwrap_or_default(),
             use_worktree: None,
             skill_args: BTreeMap::new(),
+            skill_models: BTreeMap::new(),
+            doc_models: BTreeMap::new(),
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
             docs_dir: None,
             issues_dir: None,
+            github_account: None,
+            git_author: None,
         }
     }
 
@@ -246,6 +323,45 @@ mod folder_tests {
     }
 
     #[test]
+    fn saved_models_are_optional_and_survive_a_round_trip() {
+        let mut p: Project = serde_json::from_str(r#"{"id":"p","name":"n","path":"/p"}"#).unwrap();
+        assert!(p.skill_models.is_empty() && p.doc_models.is_empty());
+        p.skill_models.insert("com".into(), "haiku".into());
+        p.doc_models.insert("docs/a.md".into(), "opus".into());
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn only_a_known_alias_is_passed_on() {
+        let mut p = Project::global();
+        for (key, model) in [("a", "haiku"), ("b", "default"), ("c", "gpt")] {
+            p.skill_models.insert(key.into(), model.into());
+            p.doc_models.insert(key.into(), model.into());
+        }
+        assert_eq!(p.doc_model("a"), Some("haiku"));
+        assert_eq!(p.skill_model("a", None).as_deref(), Some("haiku"));
+        for key in ["b", "c", "missing"] {
+            assert_eq!(p.doc_model(key), None);
+            assert_eq!(p.skill_model(key, None), None);
+        }
+    }
+
+    #[test]
+    fn a_declared_model_is_used_until_another_is_picked() {
+        let mut p = Project::global();
+        let declared = Some("claude-opus-5-5");
+        assert_eq!(p.skill_model("s", declared).as_deref(), declared);
+        for (picked, runs_on) in [(Some("haiku"), Some("haiku")), (None, None)] {
+            let entry = skill_model_entry(picked, declared).unwrap();
+            p.skill_models.insert("s".into(), entry.into());
+            assert_eq!(p.skill_model("s", declared).as_deref(), runs_on);
+        }
+        assert_eq!(skill_model_entry(declared, declared), None);
+        assert_eq!(skill_model_entry(None, None), None);
+    }
+
+    #[test]
     fn override_of_the_wrong_type_is_ignored() {
         let p: Project = serde_json::from_str(
             r#"{"id":"p","name":"n","path":"/p","docsDir":["x"],"issuesDir":"bugs"}"#,
@@ -275,7 +391,7 @@ pub enum SessionStatus {
     Working,
     /// Claude is waiting for the user (`Notification`).
     NeedsInput,
-    /// Claude finished its turn (`Stop`).
+    /// The turn is over (`Stop`, `StopFailure`).
     Idle,
     Exited,
 }
@@ -285,16 +401,24 @@ pub enum SessionStatus {
 pub enum HookEvent {
     Notification,
     Stop,
+    /// The turn died on an API error.
+    StopFailure,
     UserPromptSubmit,
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 3] = [Self::Notification, Self::Stop, Self::UserPromptSubmit];
+    pub const ALL: [HookEvent; 4] = [
+        Self::Notification,
+        Self::Stop,
+        Self::StopFailure,
+        Self::UserPromptSubmit,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Notification => "Notification",
             Self::Stop => "Stop",
+            Self::StopFailure => "StopFailure",
             Self::UserPromptSubmit => "UserPromptSubmit",
         }
     }
@@ -306,84 +430,13 @@ impl HookEvent {
     pub fn status(self) -> SessionStatus {
         match self {
             Self::Notification => SessionStatus::NeedsInput,
-            Self::Stop => SessionStatus::Idle,
+            Self::Stop | Self::StopFailure => SessionStatus::Idle,
             Self::UserPromptSubmit => SessionStatus::Working,
         }
     }
 }
 
-/// `spm.json`. Skill values are a plain repo URL or, for market installs, an object; only the
-/// keys matter to the app.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct SpmManifest {
-    pub repos: Vec<String>,
-    pub skills: BTreeMap<String, serde_json::Value>,
-    /// Whether global skills are hidden in this project. A missing key counts as off.
-    pub isolate: bool,
-    #[serde(rename = "stopInheritance")]
-    pub stop_inheritance: bool,
-}
-
-impl SpmManifest {
-    /// Where a declared skill comes from, for display.
-    pub fn source_of(&self, skill: &str) -> Option<String> {
-        match self.skills.get(skill)? {
-            serde_json::Value::String(s) => Some(s.clone()),
-            serde_json::Value::Object(o) => o
-                .get("source")
-                .or_else(|| o.get("repo"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
-            _ => None,
-        }
-    }
-}
-
-/// One skill of the context-cost report.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct DoctorSkill {
-    pub name: String,
-    /// `spm` (declared in `spm.json`), `project` (hand-written) or `global`.
-    pub source: String,
-    pub description_tokens: u32,
-    pub body_tokens: u32,
-    /// Invocations in the transcripts window.
-    pub uses: u32,
-    /// Why it is worth removing: `unused`, `overlaps <skill> (<pct>%)`.
-    pub reasons: Vec<String>,
-    pub flagged: bool,
-}
-
-/// Two skills whose descriptions say much the same.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct DoctorOverlap {
-    pub a: String,
-    pub b: String,
-    pub score: f64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct DoctorReport {
-    /// Ranked by cost, highest first.
-    pub skills: Vec<DoctorSkill>,
-    pub overlaps: Vec<DoctorOverlap>,
-    /// Days of transcripts the usage counts cover.
-    pub days: u32,
-    /// Transcripts read; without any, nothing is flagged as unused.
-    pub transcripts: u32,
-    pub advice: Vec<String>,
-}
-
-impl DoctorReport {
-    /// Tokens Claude pays up front for every session: all descriptions.
-    pub fn description_tokens(&self) -> u32 {
-        self.skills.iter().map(|s| s.description_tokens).sum()
-    }
-}
+pub use claude_spm::DoctorReport;
 
 #[cfg(test)]
 mod tests {
@@ -393,29 +446,63 @@ mod tests {
     fn hook_events_map_to_status() {
         assert_eq!(HookEvent::parse("Stop\r\n"), Some(HookEvent::Stop));
         assert_eq!(HookEvent::Stop.status(), SessionStatus::Idle);
+        assert_eq!(
+            HookEvent::parse("StopFailure"),
+            Some(HookEvent::StopFailure)
+        );
         assert_eq!(HookEvent::Notification.status(), SessionStatus::NeedsInput);
         assert_eq!(HookEvent::parse("nope"), None);
     }
+}
 
-    #[test]
-    fn manifest_parses_partial_files() {
-        let m: SpmManifest = serde_json::from_str(
-            r#"{"repos":["a/b"],"skills":{"x":"https://github.com/a/b","y":{"source":"m:y"}},"isolate":false}"#,
-        )
-        .unwrap();
-        assert_eq!(m.repos, vec!["a/b"]);
-        assert_eq!(m.source_of("x").as_deref(), Some("https://github.com/a/b"));
-        assert_eq!(m.source_of("y").as_deref(), Some("m:y"));
-        let empty: SpmManifest = serde_json::from_str("{}").unwrap();
-        assert!(empty.skills.is_empty());
+#[cfg(test)]
+mod author_tests {
+    use super::*;
+
+    fn project(extra: &str) -> Project {
+        let json = format!(r#"{{"id":"p1","name":"app","path":"/app"{extra}}}"#);
+        serde_json::from_str(&json).unwrap()
     }
 
     #[test]
-    fn doctor_report_sums_description_tokens() {
-        let r: DoctorReport = serde_json::from_str(
-            r#"{"days":60,"skills":[{"name":"a","descriptionTokens":10,"bodyTokens":5},{"name":"b","descriptionTokens":7}]}"#,
-        )
-        .unwrap();
-        assert_eq!(r.description_tokens(), 17);
+    fn a_missing_or_malformed_author_reads_as_unset() {
+        for extra in [
+            "",
+            r#","gitAuthor":null"#,
+            r#","gitAuthor":"Ada""#,
+            r#","gitAuthor":{"name":"Ada"}"#,
+            r#","gitAuthor":{"name":1,"email":"a@b"}"#,
+        ] {
+            assert_eq!(project(extra).git_author, None, "{extra}");
+        }
+    }
+
+    #[test]
+    fn only_a_complete_author_parses() {
+        let parsed = GitAuthor::parse(" Zoë\r\nProject ", " zoe@example.com\n").unwrap();
+        assert_eq!(parsed.name, "Zoë Project");
+        assert_eq!(parsed.email, "zoe@example.com");
+        for (name, email) in [
+            ("", "a@b"),
+            ("  ", "a@b"),
+            ("...", "a@b"),
+            ("Ada", ""),
+            ("Ada <x>", "a@b"),
+            ("Ada", "<a@b>"),
+            ("Ada", "ada.example.com"),
+            ("Ada", "@example.com"),
+            ("Ada", "ada@"),
+            ("Ada", "ada @example.com"),
+        ] {
+            assert_eq!(GitAuthor::parse(name, email), None, "{name:?} {email:?}");
+        }
+    }
+
+    #[test]
+    fn an_author_survives_a_round_trip() {
+        let saved = project(r#","gitAuthor":{"name":"Ada","email":"ada@example.com"}"#);
+        assert_eq!(saved.git_author.as_ref().unwrap().name, "Ada");
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), saved);
     }
 }

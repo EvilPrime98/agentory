@@ -16,7 +16,13 @@ pub async fn setup(dir: &Path) -> Setup {
     if capture("gh", &["--version"], dir).await.is_err() {
         return Setup::NotInstalled;
     }
-    if capture("gh", &["auth", "status"], dir).await.is_err() {
+    // `auth status` also fails for a broken account the project does not use.
+    let check: &[&str] = if super::account::has_account(dir) {
+        &["api", "user"]
+    } else {
+        &["auth", "status"]
+    };
+    if capture("gh", check, dir).await.is_err() {
         return Setup::NotAuthenticated;
     }
     match capture("gh", &["repo", "view", "--json", "nameWithOwner"], dir).await {

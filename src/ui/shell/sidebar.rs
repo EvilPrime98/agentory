@@ -115,6 +115,7 @@ impl Render for DragGhost {
             .border_1()
             .border_color(theme::border_subtle())
             .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .opacity(0.9)
             .child(icon(Icon::Folder, px(16.0)).text_color(theme::text_muted()))
             .child(
@@ -128,12 +129,13 @@ impl Render for DragGhost {
 
 const PAGES_MENU_W: f32 = 200.0;
 
-const PAGES: [(&str, &str); 10] = [
+const PAGES: [(&str, &str); 11] = [
     ("skills", "sidebar.skills"),
     ("claude-settings", "sidebar.claude_settings"),
     ("docs", "sidebar.docs"),
     ("git", "sidebar.git"),
     ("github", "sidebar.github"),
+    ("accounts", "sidebar.accounts"),
     ("history", "sidebar.history"),
     ("workflows", "sidebar.workflows"),
     ("graphify", "sidebar.graphify"),
@@ -568,7 +570,7 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-bare".into(),
                     disabled: false,
-                    icon: Icon::Plus,
+                    icon: Some(Icon::Plus),
                     label: t("sidebar.new_bare_session").into(),
                     on_click: std::rc::Rc::new(move |_, cx| {
                         sessions::begin_bare(&bare_id, cx);
@@ -578,7 +580,7 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-focus".into(),
                     disabled: false,
-                    icon: Icon::Eye,
+                    icon: Some(Icon::Eye),
                     label: t(
                         if self.stores.projects.read(cx).focused() == Some(id.as_str()) {
                             "sidebar.unfocus"
@@ -594,11 +596,11 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-isolate".into(),
                     disabled: false,
-                    icon: if menu.isolated {
+                    icon: Some(if menu.isolated {
                         Icon::LockOpen
                     } else {
                         Icon::Lock
-                    },
+                    }),
                     label: t(if menu.isolated {
                         "sidebar.unisolate"
                     } else {
@@ -612,7 +614,7 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-rename".into(),
                     disabled: false,
-                    icon: Icon::Pencil,
+                    icon: Some(Icon::Pencil),
                     label: t("sidebar.rename").into(),
                     on_click: std::rc::Rc::new(move |_, cx| {
                         let project = projects.read(cx).get(&rename_id).cloned();
@@ -670,6 +672,7 @@ impl Sidebar {
             .border_1()
             .border_color(theme::border_subtle())
             .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .text_color(theme::text())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pages_menu(cx)))
             .child(
@@ -744,6 +747,7 @@ impl Sidebar {
             .border_1()
             .border_color(theme::border_subtle())
             .bg(theme::bg_modal())
+            .shadow(theme::shadow_float())
             .text_color(theme::text())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_shell_menu(cx)));
 
@@ -1083,6 +1087,10 @@ impl Sidebar {
         if !name_matches && !child_match {
             return None;
         }
+        // Compact mode hides the header, so an idle project would be an empty box that still takes a list gap.
+        if self.compact && sessions.is_empty() && terminals.is_empty() {
+            return None;
+        }
         let menu_open = self
             .shell_menu
             .as_ref()
@@ -1104,6 +1112,8 @@ impl Sidebar {
         let git_count = self.stores.git.read(cx).count(&project.id);
         let github_active = self.route == Route::Github(project.id.clone());
         let github_id = project.id.clone();
+        let accounts_active = self.route == Route::Accounts(project.id.clone());
+        let accounts_id = project.id.clone();
         let history_active = self.route == Route::SessionHistory(project.id.clone());
         let on_sessions = self.route == Route::Sessions;
         let skills_id = project.id.clone();
@@ -1577,6 +1587,34 @@ impl Sidebar {
                                 .text_size(px(12.5))
                                 .text_color(theme::text())
                                 .child(t("sidebar.github")),
+                        ),
+                )
+            })
+            .when(shown("accounts"), |s| {
+                s.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("accounts-{}", project.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .h(px(ROW_H))
+                        .ml(px(26.0))
+                        .px(px(6.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .map(row_highlight(accounts_active))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.stores
+                                .projects
+                                .update(cx, |p, cx| p.select(&accounts_id, cx));
+                            cx.emit(Navigate(Route::Accounts(accounts_id.clone())));
+                        }))
+                        .child(icon(Icon::User, px(13.0)).text_color(theme::text_muted()))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme::text())
+                                .child(t("sidebar.accounts")),
                         ),
                 )
             })
@@ -2158,7 +2196,7 @@ impl Render for Sidebar {
                         .rounded(px(8.0))
                         .border_1()
                         .border_color(theme::border_subtle())
-                        .bg(theme::hover_soft())
+                        .bg(theme::bg_panel())
                         .child(icon(Icon::Search, px(13.0)).text_color(theme::text_faint()))
                         .child(self.search.clone()),
                 )

@@ -83,6 +83,7 @@ A folder is a relative path inside the project. Absolute paths, `..` and the pro
 | `docs-dir` | folder | relative path | `docs` | Docs folder, relative to the project root. Empty restores the default. |
 | `issues-dir` | folder | relative path | `issues` | Local issues folder (used without a GitHub remote), relative to the project root. Empty restores the default. |
 | `notifications` | bool | `true`, `false` | `true` | Toast when a session needs input or finishes. |
+| `chimes` | bool | `true`, `false` | `true` | Play a sound when a session finishes, needs input or fails. Sounds and volume come from `~/.donechime.json`. |
 | `fullscreen-agents` | bool | `true`, `false` | `true` | Launch agent sessions in Claude Code's fullscreen renderer. |
 | `terminal-font-size` | number | `9` to `28` | `13` | Terminal font size in points. |
 

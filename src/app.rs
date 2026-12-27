@@ -22,6 +22,7 @@ use crate::ui::command_editor::{self, CommandEditor};
 use crate::ui::confirm::{self, ConfirmHost, ConfirmOptions};
 use crate::ui::idea_capture::{self, IdeaCapture};
 use crate::ui::orchestrator_panel::OrchestratorPanel;
+use crate::ui::pages::accounts::AccountsPage;
 use crate::ui::pages::claude_settings::ClaudeSettingsPage;
 use crate::ui::pages::context::ContextPage;
 use crate::ui::pages::doc_preview::DocPreviewPage;
@@ -96,6 +97,7 @@ enum Page {
     DocPreview(Entity<DocPreviewPage>),
     Git(Entity<GitPage>),
     Github(Entity<GithubPage>),
+    Accounts(Entity<AccountsPage>),
     SessionHistory(Entity<SessionHistoryPage>),
     Context(Entity<ContextPage>),
     SkillEditor(Entity<SkillEditorPage>),
@@ -264,6 +266,7 @@ impl AppRoot {
                 | Route::DocPreview(id, _)
                 | Route::Git(id)
                 | Route::Github(id)
+                | Route::Accounts(id)
                 | Route::Workflows(id)
                 | Route::Graphify(id)
                 | Route::Office(id)
@@ -417,14 +420,18 @@ impl AppRoot {
         });
     }
 
-    /// Run `leave` now, or after a confirmation when the skill editor holds unsaved edits.
+    /// Run `leave` now, or after a confirmation when the page holds unsaved edits.
     fn leave_guarded(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         leave: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let dirty = matches!(&self.page, Page::SkillEditor(p) if p.read(cx).is_dirty(cx));
+        let dirty = match &self.page {
+            Page::SkillEditor(p) => p.read(cx).is_dirty(cx),
+            Page::Skills(p) => p.read(cx).has_draft(cx),
+            _ => false,
+        };
         if !dirty {
             return leave(self, window, cx);
         }
@@ -439,6 +446,14 @@ impl AppRoot {
                         root.update(cx, |root, cx| leave(root, window, cx))
                     })
                     .ok();
+            } else {
+                // The sidebar selects its project before it navigates. Staying on the page, its
+                // own project has to be selected again, or Create would write into the other one.
+                root.update(cx, |root, cx| {
+                    if let Route::Skills(id) | Route::SkillEditor(id, _) = root.history.current() {
+                        root.stores.projects.update(cx, |p, cx| p.select(id, cx));
+                    }
+                });
             }
         });
     }
@@ -460,6 +475,9 @@ impl AppRoot {
             .sessions
             .update(cx, |s, _| s.page_visible = on_sessions);
         self.sidebar.update(cx, |s, cx| s.set_route(route, cx));
+        // The focused element may belong to the page being left. gpui would then send keys above
+        // the app's shortcut handlers.
+        window.focus(&self.focus, cx);
         self.build_page(window, cx);
         cx.notify();
     }
@@ -574,6 +592,16 @@ impl AppRoot {
                     |this, _, _: &GoBack, window, cx| this.go_back(window, cx),
                 ));
                 Page::Github(page)
+            }
+            Route::Accounts(id) => {
+                self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
+                let page = cx.new(|cx| AccountsPage::new(self.stores.clone(), id, cx));
+                self._page_subs.push(cx.subscribe_in(
+                    &page,
+                    window,
+                    |this, _, ev: &Navigate, window, cx| this.navigate(ev.0.clone(), window, cx),
+                ));
+                Page::Accounts(page)
             }
             Route::SessionHistory(id) => {
                 self.stores.projects.update(cx, |p, cx| p.select(&id, cx));
@@ -758,6 +786,7 @@ impl Render for AppRoot {
             Page::DocPreview(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Git(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Github(page) => AnyView::from(page.clone()).into_any_element(),
+            Page::Accounts(page) => AnyView::from(page.clone()).into_any_element(),
             Page::SessionHistory(page) => AnyView::from(page.clone()).into_any_element(),
             Page::Context(page) => AnyView::from(page.clone()).into_any_element(),
             Page::SkillEditor(page) => AnyView::from(page.clone()).into_any_element(),
