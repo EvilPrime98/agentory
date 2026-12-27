@@ -50,15 +50,15 @@ fn render(source: &str, sink: Option<&Sink>) -> Div {
         .flex_none()
         .gap(px(10.0))
         .text_size(px(13.0));
+    let mut ctx = Ctx { ids: 0, sink };
     if let Some(meta) = meta {
-        root = root.child(meta_card(&meta));
+        root = root.child(meta_card(&meta, &ctx));
     }
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
     let mut events = Parser::new_ext(body, opts);
-    let mut ctx = Ctx { ids: 0, sink };
     root.children(blocks(&mut events, None, &mut ctx))
 }
 
@@ -99,7 +99,7 @@ fn split_frontmatter(src: &str) -> (Option<Vec<(String, String)>>, &str) {
     (None, src)
 }
 
-fn meta_card(pairs: &[(String, String)]) -> Div {
+fn meta_card(pairs: &[(String, String)], ctx: &Ctx<'_>) -> Div {
     let mut card = div()
         .flex()
         .flex_col()
@@ -110,6 +110,10 @@ fn meta_card(pairs: &[(String, String)]) -> Div {
         .border_color(theme::border_subtle())
         .bg(theme::bg_panel());
     for (k, v) in pairs {
+        if let Some(sink) = ctx.sink {
+            // Copied as a prefix of the value, like a list bullet.
+            sink.item_marker(format!("{k}: "));
+        }
         card = card.child(
             div()
                 .flex()
@@ -122,7 +126,12 @@ fn meta_card(pairs: &[(String, String)]) -> Div {
                         .text_color(theme::text_muted())
                         .child(k.clone()),
                 )
-                .child(div().flex_1().min_w_0().child(v.clone())),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(ctx.text(v.clone(), Vec::new())),
+                ),
         );
     }
     card
@@ -218,8 +227,14 @@ impl Inline {
         }
         ids.ids += 1;
         let (ranges, urls): (Vec<_>, Vec<_>) = self.links.into_iter().unzip();
+        // A release after a drag is a selection, not a click.
+        let selected = ids.sink.is_some_and(|s| s.has_selection());
         InteractiveText::new(("md-text", ids.ids), styled)
-            .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
+            .on_click(ranges, move |i, _, cx| {
+                if !selected {
+                    cx.open_url(&urls[i]);
+                }
+            })
             .into_any_element()
     }
 }
@@ -521,7 +536,31 @@ fn table<'a>(events: Events<'a, '_>, ids: &mut Ctx<'_>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::split_frontmatter;
+    use super::{markdown_selectable, split_frontmatter};
+    use crate::ui::components::selectable::TextSelection;
+
+    fn copied(source: &str) -> String {
+        let mut selection = TextSelection::default();
+        let _ = markdown_selectable(source, &selection.sink(0));
+        selection.select_all();
+        selection.text().unwrap_or_default()
+    }
+
+    #[test]
+    fn front_matter_copies_as_key_value_lines() {
+        assert_eq!(
+            copied("---\nname: a\ndescription: \"b c\"\n---\n# Hi\n"),
+            "name: a\ndescription: b c\n\nHi"
+        );
+    }
+
+    #[test]
+    fn blocks_copy_as_rendered() {
+        assert_eq!(
+            copied("## Title\n\n- **one**\n- two\n\n```rs\nlet a = 1;\nlet b = 2;\n```\n"),
+            "Title\n- one\n- two\n\nlet a = 1;\nlet b = 2;"
+        );
+    }
 
     #[test]
     fn splits_frontmatter() {

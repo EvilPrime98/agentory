@@ -233,6 +233,21 @@ impl TextSelection {
         let (a, b) = self.range.filter(|(a, b)| a != b)?;
         Some(self.blocks.copy(a, b)).filter(|text| !text.is_empty())
     }
+
+    #[cfg(test)]
+    pub(crate) fn select_all(&mut self) {
+        let start = Pos {
+            entry: 0,
+            block: 0,
+            off: 0,
+        };
+        let end = Pos {
+            entry: usize::MAX,
+            block: usize::MAX,
+            off: usize::MAX,
+        };
+        self.range = Some((start, end));
+    }
 }
 
 /// Reports mouse moves and releases anywhere in the window, so a drag can leave its view.
@@ -302,6 +317,10 @@ impl Sink {
         )
         .absolute()
         .size_0()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.sel.is_some_and(|(a, b)| a != b)
     }
 
     pub fn depth(&self) -> usize {
