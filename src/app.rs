@@ -475,6 +475,9 @@ impl AppRoot {
             .sessions
             .update(cx, |s, _| s.page_visible = on_sessions);
         self.sidebar.update(cx, |s, cx| s.set_route(route, cx));
+        // The focused element may belong to the page being left. gpui would then send keys above
+        // the app's shortcut handlers.
+        window.focus(&self.focus, cx);
         self.build_page(window, cx);
         cx.notify();
     }

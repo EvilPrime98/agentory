@@ -11,8 +11,7 @@ use crate::i18n::{t, t_args};
 use crate::route::GoBack;
 use crate::state::Stores;
 use crate::ui::components::button::small_button;
-use crate::ui::components::preview::preview_pane;
-use crate::ui::components::smooth_scroll::SmoothScroll;
+use crate::ui::components::preview::Preview;
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
 use crate::ui::theme;
 use crate::ui::toast;
@@ -21,7 +20,7 @@ pub struct SkillEditorPage {
     name: String,
     path: PathBuf,
     area: Entity<TextArea>,
-    preview_scroll: SmoothScroll,
+    preview: Entity<Preview>,
     /// What is on disk, to tell whether the editor is dirty.
     saved: String,
     /// The I/O error from reading `SKILL.md` (shown translated at render time); the editor stays read-only-empty and saving is disabled.
@@ -51,9 +50,14 @@ impl SkillEditorPage {
             a
         });
         let saved = area.read(cx).value();
+        let preview = cx.new(|cx| Preview::new("skill-editor-preview", saved.clone(), cx));
         let subs = vec![
-            cx.subscribe(&area, |this, _, ev: &TextAreaEvent, cx| match ev {
-                TextAreaEvent::Changed => cx.notify(),
+            cx.subscribe(&area, |this, area, ev: &TextAreaEvent, cx| match ev {
+                TextAreaEvent::Changed => {
+                    let text = area.read(cx).value();
+                    this.preview.update(cx, |p, cx| p.set_text(text, cx));
+                    cx.notify();
+                }
                 TextAreaEvent::Save => this.save(cx),
                 TextAreaEvent::Submit => {}
             }),
@@ -62,7 +66,7 @@ impl SkillEditorPage {
             name,
             path,
             area,
-            preview_scroll: SmoothScroll::new(),
+            preview,
             saved,
             load_error,
             show_editor: false,
@@ -98,9 +102,8 @@ impl SkillEditorPage {
 }
 
 impl Render for SkillEditorPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dirty = self.is_dirty(cx);
-        let text = self.area.read(cx).value();
         div()
             .flex()
             .flex_col()
@@ -209,13 +212,7 @@ impl Render for SkillEditorPage {
                                 .child(self.area.clone()),
                         )
                     })
-                    .child(preview_pane(
-                        "skill-editor-preview",
-                        &text,
-                        t("skill_editor.nothing_to_preview").into(),
-                        &self.preview_scroll,
-                        window,
-                    )),
+                    .child(self.preview.clone()),
             )
     }
 }

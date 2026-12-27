@@ -4,17 +4,19 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, HighlightStyle, IntoElement, Pixels, Point, Styled, StyledText, TextLayout, canvas,
-    point, px,
+    App, Bounds, CursorStyle, HighlightStyle, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Styled, StyledText, TextLayout, Window, canvas, point, px,
 };
 
 use crate::ui::theme;
 
+const GRAB_SLOP: f32 = 28.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Pos {
-    pub entry: usize,
-    pub block: usize,
-    pub off: usize,
+struct Pos {
+    entry: usize,
+    block: usize,
+    off: usize,
 }
 
 impl Pos {
@@ -23,7 +25,7 @@ impl Pos {
     }
 }
 
-pub fn ordered(a: Pos, b: Pos) -> (Pos, Pos) {
+fn ordered(a: Pos, b: Pos) -> (Pos, Pos) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
@@ -51,20 +53,20 @@ struct Blocks {
 }
 
 #[derive(Default, Clone)]
-pub struct Registry(Rc<RefCell<Blocks>>);
+struct Registry(Rc<RefCell<Blocks>>);
 
 impl Registry {
-    pub fn new_frame(&self) {
+    fn new_frame(&self) {
         let mut blocks = self.0.borrow_mut();
         blocks.live.clear();
         blocks.painted.clear();
     }
 
-    pub fn reset(&self) {
+    fn reset(&self) {
         *self.0.borrow_mut() = Blocks::default();
     }
 
-    pub fn hit(&self, at: Point<Pixels>, slop: Option<f32>) -> Option<Pos> {
+    fn hit(&self, at: Point<Pixels>, slop: Option<f32>) -> Option<Pos> {
         let blocks = self.0.borrow();
         let mut best: Option<(f32, &Block, Bounds<Pixels>)> = None;
         for b in blocks.live.iter() {
@@ -113,7 +115,7 @@ impl Registry {
         })
     }
 
-    pub fn copy(&self, a: Pos, b: Pos) -> String {
+    fn copy(&self, a: Pos, b: Pos) -> String {
         let (start, end) = ordered(a, b);
         let mut out = String::new();
         for (&key, block) in self.0.borrow().seen.range(start.key()..=end.key()) {
@@ -138,6 +140,135 @@ impl Registry {
     }
 }
 
+#[derive(Default)]
+pub struct TextSelection {
+    blocks: Registry,
+    range: Option<(Pos, Pos)>,
+    dragging: bool,
+    pointer: Point<Pixels>,
+}
+
+impl TextSelection {
+    /// Call before drawing: forgets the previous frame's layouts.
+    pub fn new_frame(&self) {
+        self.blocks.new_frame();
+    }
+
+    pub fn reset(&mut self) {
+        self.blocks.reset();
+        self.range = None;
+    }
+
+    pub fn sink(&self, entry: usize) -> Sink {
+        Sink::new(&self.blocks, entry, self.range.map(|(a, b)| ordered(a, b)))
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub fn press(&mut self, at: Point<Pixels>) {
+        self.pointer = at;
+        self.range = self.blocks.hit(at, Some(GRAB_SLOP)).map(|p| (p, p));
+        self.dragging = self.range.is_some();
+    }
+
+    pub fn drag(&mut self, ev: &MouseMoveEvent) -> bool {
+        if !self.dragging {
+            return false;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.dragging = false;
+            return true;
+        }
+        self.pointer = ev.position;
+        self.follow_pointer();
+        true
+    }
+
+    pub fn release(&mut self) -> bool {
+        if !self.dragging {
+            return false;
+        }
+        self.dragging = false;
+        if self.range.is_some_and(|(a, b)| a == b) {
+            self.range = None;
+        }
+        true
+    }
+
+    pub fn edge_step(&self, view: Bounds<Pixels>) -> Option<f32> {
+        if !self.dragging {
+            return None;
+        }
+        let y = self.pointer.y;
+        let past = if y < view.top() {
+            f32::from(y - view.top())
+        } else if y > view.bottom() {
+            f32::from(y - view.bottom())
+        } else {
+            return None;
+        };
+        Some(past.signum() * (past.abs() * 10.0).clamp(80.0, 4000.0) / 60.0)
+    }
+
+    pub fn follow_pointer(&mut self) {
+        if let Some(head) = self.blocks.hit(self.pointer, None)
+            && let Some((anchor, _)) = self.range
+        {
+            self.range = Some((anchor, head));
+        }
+    }
+
+    pub fn text(&self) -> Option<String> {
+        let (a, b) = self.range.filter(|(a, b)| a != b)?;
+        Some(self.blocks.copy(a, b)).filter(|text| !text.is_empty())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_all(&mut self) {
+        let start = Pos {
+            entry: 0,
+            block: 0,
+            off: 0,
+        };
+        let end = Pos {
+            entry: usize::MAX,
+            block: usize::MAX,
+            off: usize::MAX,
+        };
+        self.range = Some((start, end));
+    }
+}
+
+/// Reports mouse moves and releases anywhere in the window, so a drag can leave its view.
+pub fn drag_tracker(
+    dragging: bool,
+    on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+    on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            if dragging {
+                window.set_window_cursor_style(CursorStyle::IBeam);
+            }
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                if phase.bubble() {
+                    on_move(ev, window, cx);
+                }
+            });
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                if phase.bubble() {
+                    on_up(ev, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 pub struct Sink {
     reg: Registry,
     entry: usize,
@@ -149,7 +280,7 @@ pub struct Sink {
 }
 
 impl Sink {
-    pub fn new(reg: &Registry, entry: usize, sel: Option<(Pos, Pos)>) -> Self {
+    fn new(reg: &Registry, entry: usize, sel: Option<(Pos, Pos)>) -> Self {
         let id = {
             let mut blocks = reg.0.borrow_mut();
             blocks.sinks += 1;
@@ -177,6 +308,10 @@ impl Sink {
         )
         .absolute()
         .size_0()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.sel.is_some_and(|(a, b)| a != b)
     }
 
     pub fn depth(&self) -> usize {
@@ -302,5 +437,40 @@ mod tests {
         assert!(p(1, 5, 9) < p(2, 0, 0));
         assert!(p(1, 0, 9) < p(1, 1, 0));
         assert_eq!(ordered(p(2, 0, 0), p(1, 0, 0)), (p(1, 0, 0), p(2, 0, 0)));
+    }
+
+    #[test]
+    fn a_drag_scrolls_only_past_an_edge() {
+        let view = Bounds::new(point(px(0.0), px(100.0)), gpui::size(px(200.0), px(300.0)));
+        let step = |y: f32, dragging| {
+            TextSelection {
+                dragging,
+                pointer: point(px(10.0), px(y)),
+                ..TextSelection::default()
+            }
+            .edge_step(view)
+        };
+        assert_eq!(step(250.0, true), None);
+        assert_eq!(step(50.0, false), None);
+        assert!(step(50.0, true).is_some_and(|s| s < 0.0));
+        assert!(step(450.0, true).is_some_and(|s| s > 0.0));
+    }
+
+    #[test]
+    fn text_joins_the_selected_blocks() {
+        let p = |block, off| Pos {
+            entry: 0,
+            block,
+            off,
+        };
+        let mut selection = TextSelection::default();
+        let sink = selection.sink(0);
+        let _ = sink.text("first".into(), Vec::new());
+        let _ = sink.text("second".into(), Vec::new());
+        assert_eq!(selection.text(), None);
+        selection.range = Some((p(0, 2), p(0, 2)));
+        assert_eq!(selection.text(), None);
+        selection.range = Some((p(1, 3), p(0, 2)));
+        assert_eq!(selection.text().as_deref(), Some("rst\n\nsec"));
     }
 }

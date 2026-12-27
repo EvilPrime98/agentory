@@ -310,9 +310,9 @@ impl ChatView {
         if chord
             && ks.key == "c"
             && !self.composer.read(cx).has_selection()
-            && let Some((a, b)) = self.selection.filter(|(a, b)| a != b)
+            && let Some(text) = self.selection.text()
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.blocks.copy(a, b)));
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
             cx.stop_propagation();
             return;
         }
