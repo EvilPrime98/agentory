@@ -2,7 +2,7 @@
 //! the hooks (see `platform::status`).
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Window};
 
@@ -35,7 +35,8 @@ pub const PROJECT_ENV: &str = "AGENTORY_PROJECT";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_TITLE_CHARS: usize = 40;
-const PREFILL_DELAY: Duration = Duration::from_millis(2500);
+const PREFILL_TIMEOUT: Duration = Duration::from_millis(2500);
+const PREFILL_POLL: Duration = Duration::from_millis(25);
 const SUBMIT_DELAY: Duration = Duration::from_millis(400);
 
 pub fn new_uuid() -> String {
@@ -511,14 +512,19 @@ impl SessionsStore {
         Ok(())
     }
 
-    /// Type `text` into the agent's input without submitting it. No hook fires at startup, so
-    /// give Claude a moment to draw its prompt first (early bytes are queued by the PTY anyway).
+    /// Type `text` into the agent's input, and submit it if it ends in `\r`. Waits until the
+    /// terminal turns on bracketed paste, or `PREFILL_TIMEOUT` for one that never does.
     pub fn prefill(&self, id: &str, text: String, cx: &mut Context<Self>) {
         let Some(terminal) = self.get(id).map(|s| s.terminal.clone()) else {
             return;
         };
+        let deadline = Instant::now() + PREFILL_TIMEOUT;
         cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(PREFILL_DELAY).await;
+            while Instant::now() < deadline
+                && !terminal.read_with(cx, |t, _| t.bracketed_paste() || t.exited)
+            {
+                cx.background_executor().timer(PREFILL_POLL).await;
+            }
             let (body, submit) = match text.strip_suffix('\r') {
                 Some(body) => (body.to_string(), true),
                 None => (text, false),
