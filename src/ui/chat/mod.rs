@@ -12,8 +12,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle, Focusable,
     FollowMode, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, list, point,
-    prelude::*, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, list, prelude::*, px,
 };
 
 use crate::backend::completions::{Index, Trigger};
@@ -26,7 +25,7 @@ use crate::state::prefs::SessionView;
 use crate::ui::components::button::small_button;
 use crate::ui::components::markdown::markdown_selectable;
 use crate::ui::components::scrollbar::Scrollbar;
-use crate::ui::components::selectable::{Pos, Registry, Sink, ordered};
+use crate::ui::components::selectable::{TextSelection, drag_tracker};
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
 use crate::ui::terminal::Terminal;
 use crate::ui::theme;
@@ -39,7 +38,6 @@ use timeline::{Entry, Row, SUBAGENT, Timeline};
 const POLL: Duration = Duration::from_millis(400);
 /// Rows drawn beyond the viewport, so scrolling has them ready.
 const OVERDRAW: f32 = 600.0;
-const GRAB_SLOP: f32 = 28.0;
 const DRAWER_H: f32 = 320.0;
 
 pub struct ChatView {
@@ -71,10 +69,7 @@ pub struct ChatView {
     find: Option<Find>,
     palette: Option<Palette>,
     changes_open: bool,
-    blocks: Registry,
-    selection: Option<(Pos, Pos)>,
-    dragging: bool,
-    pointer: gpui::Point<gpui::Pixels>,
+    selection: TextSelection,
     _task: Task<()>,
     _index_task: Task<()>,
     _subs: [Subscription; 3],
@@ -205,10 +200,7 @@ impl ChatView {
             find: None,
             palette: None,
             changes_open: false,
-            blocks: Registry::default(),
-            selection: None,
-            dragging: false,
-            pointer: point(px(0.0), px(0.0)),
+            selection: TextSelection::default(),
             _index_task: index_task,
             _task: task,
             _subs: [sub, observe, observe_live],
@@ -231,8 +223,7 @@ impl ChatView {
         self.timeline = Timeline::default();
         self.rows.clear();
         self.list.reset(0);
-        self.blocks.reset();
-        self.selection = None;
+        self.selection.reset();
         self.caught_up = false;
         self.follow_tail();
     }
@@ -374,31 +365,12 @@ impl ChatView {
     }
 
     fn autoscroll(&mut self, cx: &mut Context<Self>) {
-        let view = self.list.viewport_bounds();
-        let y = self.pointer.y;
-        let past = if y < view.top() {
-            f32::from(view.top() - y)
-        } else if y > view.bottom() {
-            -f32::from(y - view.bottom())
-        } else {
+        let Some(step) = self.selection.edge_step(self.list.viewport_bounds()) else {
             return;
         };
-        let step = (past.abs() * 10.0).clamp(80.0, 4000.0) / 60.0;
-        self.list.scroll_by(px(-past.signum() * step));
-        if let Some(head) = self.blocks.hit(self.pointer, None)
-            && let Some((anchor, _)) = self.selection
-        {
-            self.selection = Some((anchor, head));
-        }
+        self.list.scroll_by(px(step));
+        self.selection.follow_pointer();
         cx.notify();
-    }
-
-    fn sink(&self, entry: usize) -> Sink {
-        Sink::new(
-            &self.blocks,
-            entry,
-            self.selection.map(|(a, b)| ordered(a, b)),
-        )
     }
 
     fn hover_button(
@@ -429,7 +401,7 @@ impl ChatView {
     }
 
     fn assistant_bubble(&self, text: &str, ix: usize, finished: bool) -> AnyElement {
-        let sink = self.sink(ix);
+        let sink = self.selection.sink(ix);
         div()
             .group("message")
             .flex()
@@ -463,7 +435,7 @@ impl ChatView {
         };
         match &self.timeline.entries[ix] {
             Entry::User(text) => {
-                let sink = self.sink(ix);
+                let sink = self.selection.sink(ix);
                 let edited = text.clone();
                 div()
                     .group("message")
@@ -671,33 +643,6 @@ impl ChatView {
     }
 }
 
-fn drag_tracker(
-    dragging: bool,
-    on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut gpui::App) + 'static,
-    on_up: impl Fn(&MouseUpEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |_, _, window, _| {
-            if dragging {
-                window.set_window_cursor_style(CursorStyle::IBeam);
-            }
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                if phase.bubble() {
-                    on_move(ev, window, cx);
-                }
-            });
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                if phase.bubble() {
-                    on_up(ev, window, cx);
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
 impl Focusable for ChatView {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.composer.read(cx).focus_handle(cx)
@@ -706,10 +651,9 @@ impl Focusable for ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.dragging {
-            self.autoscroll(cx);
-        }
-        self.blocks.new_frame();
+        // Before `new_frame`: hit testing reads the previous frame's layouts.
+        self.autoscroll(cx);
+        self.selection.new_frame();
         self.sync_cards(cx);
         self.sync_rows(cx);
 
@@ -755,42 +699,21 @@ impl Render for ChatView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.pointer = ev.position;
-                    this.selection = this
-                        .blocks
-                        .hit(ev.position, Some(GRAB_SLOP))
-                        .map(|p| (p, p));
-                    this.dragging = this.selection.is_some();
+                    this.selection.press(ev.position);
                     cx.notify();
                 }),
             )
             .child(conversation)
             .children(self.scrollbar.bar())
             .child(drag_tracker(
-                self.dragging,
+                self.selection.dragging(),
                 cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                    if !this.dragging {
-                        return;
-                    }
-                    if ev.pressed_button != Some(MouseButton::Left) {
-                        this.dragging = false;
+                    if this.selection.drag(ev) {
                         cx.notify();
-                        return;
                     }
-                    this.pointer = ev.position;
-                    if let Some(head) = this.blocks.hit(ev.position, None)
-                        && let Some((anchor, _)) = this.selection
-                    {
-                        this.selection = Some((anchor, head));
-                    }
-                    cx.notify();
                 }),
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if this.dragging {
-                        this.dragging = false;
-                        if this.selection.is_some_and(|(a, b)| a == b) {
-                            this.selection = None;
-                        }
+                    if this.selection.release() {
                         cx.notify();
                     }
                 }),
