@@ -1,20 +1,18 @@
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    prelude::*, px,
+    Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::i18n::{t, t_args};
 use crate::route::GoBack;
 use crate::state::Stores;
 use crate::ui::components::button::small_button;
-use crate::ui::components::preview::preview_pane;
-use crate::ui::components::smooth_scroll::SmoothScroll;
+use crate::ui::components::preview::Preview;
 use crate::ui::theme;
 
 pub struct DocPreviewPage {
     rel: String,
-    text: String,
-    scroll: SmoothScroll,
+    preview: Entity<Preview>,
     load_error: Option<SharedString>,
 }
 
@@ -34,15 +32,14 @@ impl DocPreviewPage {
         };
         Self {
             rel,
-            text,
-            scroll: SmoothScroll::new(),
+            preview: cx.new(|cx| Preview::new("doc-preview-pane", text, cx)),
             load_error,
         }
     }
 }
 
 impl Render for DocPreviewPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -81,12 +78,6 @@ impl Render for DocPreviewPage {
                         )),
                 )
             })
-            .child(div().flex().flex_1().min_h_0().child(preview_pane(
-                "doc-preview-pane",
-                &self.text,
-                t("skill_editor.nothing_to_preview").into(),
-                &self.scroll,
-                window,
-            )))
+            .child(div().flex().flex_1().min_h_0().child(self.preview.clone()))
     }
 }

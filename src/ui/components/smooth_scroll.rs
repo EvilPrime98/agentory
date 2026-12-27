@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    IntoElement, ParentElement, ScrollDelta, ScrollHandle, ScrollWheelEvent,
+    Bounds, IntoElement, ParentElement, Pixels, ScrollDelta, ScrollHandle, ScrollWheelEvent,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -106,6 +106,24 @@ impl SmoothScroll {
             .overflow_hidden()
             .child(list)
             .children(thumb)
+    }
+
+    /// Where the scrolling element was last drawn.
+    pub fn viewport(&self) -> Bounds<Pixels> {
+        self.handle.bounds()
+    }
+
+    /// Scroll by `dy` at once, positive is down. Returns whether it moved.
+    pub fn scroll_by(&self, dy: f32) -> bool {
+        let max = f32::from(self.handle.max_offset().y);
+        let mut offset = self.handle.offset();
+        let current = f32::from(offset.y);
+        let next = (current - dy).clamp(-max, 0.0);
+        // The target moves too, or the next frame would ease back to it.
+        self.target.set(next);
+        offset.y = px(next);
+        self.handle.set_offset(offset);
+        next != current
     }
 
     /// Advance the animation one frame, requesting another until it settles.
