@@ -7,7 +7,7 @@ use gpui::Context;
 
 use crate::backend::account;
 use crate::backend::scripts::{self, DetectedCommand};
-use crate::model::{CustomCommand, Folder, GLOBAL_ID, Project, new_id};
+use crate::model::{CustomCommand, Folder, GLOBAL_ID, GitAuthor, Project, new_id};
 use crate::state::prefs;
 
 #[derive(Default)]
@@ -386,6 +386,19 @@ impl ProjectsStore {
             return;
         }
         project.github_account = login;
+        self.save();
+        self.revision += 1;
+        cx.notify();
+    }
+
+    pub fn set_git_author(&mut self, id: &str, author: Option<GitAuthor>, cx: &mut Context<Self>) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if project.is_global() || project.git_author == author {
+            return;
+        }
+        project.git_author = author;
         self.save();
         self.revision += 1;
         cx.notify();
