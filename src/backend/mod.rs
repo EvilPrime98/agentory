@@ -22,6 +22,16 @@ use tokio::process::Command;
 
 /// Run `program args…` in `dir` and return its stdout, or the stderr/exit status as the error.
 pub(crate) async fn capture(program: &str, args: &[&str], dir: &Path) -> Result<String, String> {
+    let env = account::env_for_call(program, args, dir).await;
+    capture_with_env(program, args, dir, env).await
+}
+
+async fn capture_with_env(
+    program: &str,
+    args: &[&str],
+    dir: &Path,
+    env: Vec<(String, String)>,
+) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -31,7 +41,7 @@ pub(crate) async fn capture(program: &str, args: &[&str], dir: &Path) -> Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    cmd.envs(account::env_for_call(program, args, dir).await);
+    cmd.envs(env);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let out = cmd

@@ -1,6 +1,7 @@
-//! The GitHub account a project uses for git and `gh`, applied through the environment of each
-//! process so the machine's `gh` account and git config stay untouched. Only the login is stored;
-//! the token is read from `gh` when a process starts.
+//! The GitHub account a project uses for git and `gh`, and the author of its commits, applied
+//! through the environment of each process so the machine's `gh` account and git config stay
+//! untouched. Only the login is stored for the account; its token is read from `gh` when a process
+//! starts.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -8,7 +9,7 @@ use std::sync::RwLock;
 
 use tokio::process::Command;
 
-use crate::model::Project;
+use crate::model::{GitAuthor, Project};
 
 const HOST: &str = "github.com";
 
@@ -49,14 +50,29 @@ pub struct Account {
     pub state: State,
 }
 
-static PROJECTS: RwLock<Vec<(PathBuf, Option<String>)>> = RwLock::new(Vec::new());
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub login: Option<String>,
+    pub author: Option<GitAuthor>,
+}
 
-/// Called whenever the project list changes, so calls made by folder find their account.
+impl Profile {
+    pub fn of(project: &Project) -> Self {
+        Self {
+            login: project.github_account.clone(),
+            author: project.git_author.clone(),
+        }
+    }
+}
+
+static PROJECTS: RwLock<Vec<(PathBuf, Profile)>> = RwLock::new(Vec::new());
+
+/// Called whenever the project list changes, so calls made by folder find their profile.
 pub fn register(projects: &[Project]) {
     let entries = projects
         .iter()
         .filter(|p| !p.is_global())
-        .map(|p| (normalized(&p.path), p.github_account.clone()))
+        .map(|p| (normalized(&p.path), Profile::of(p)))
         .collect();
     if let Ok(mut saved) = PROJECTS.write() {
         *saved = entries;
@@ -92,11 +108,7 @@ fn checkout_of(dir: &Path) -> Option<Checkout> {
     })
 }
 
-fn pick(
-    entries: &[(PathBuf, Option<String>)],
-    dir: &Path,
-    checkout: Option<Checkout>,
-) -> Option<String> {
+fn pick(entries: &[(PathBuf, Profile)], dir: &Path, checkout: Option<Checkout>) -> Profile {
     let dir = normalized(dir);
     let containing = |path: &Path| {
         entries
@@ -106,26 +118,28 @@ fn pick(
     };
     let direct = containing(&dir);
     if let Some(Checkout { root, main_repo }) = checkout {
-        if let Some((path, login)) = direct
+        if let Some((path, profile)) = direct
             && path.starts_with(&root)
         {
-            return login.clone();
+            return profile.clone();
         }
         // A worktree lives outside its project's folder.
         if let Some(main) = main_repo
-            && let Some((_, login)) =
+            && let Some((_, profile)) =
                 containing(&main).or_else(|| entries.iter().find(|(p, _)| p.starts_with(&main)))
         {
-            return login.clone();
+            return profile.clone();
         }
     }
-    direct.and_then(|(_, login)| login.clone())
+    direct
+        .map(|(_, profile)| profile.clone())
+        .unwrap_or_default()
 }
 
-fn login_for(dir: &Path) -> Option<String> {
-    let entries = PROJECTS.read().ok()?.clone();
-    if entries.iter().all(|(_, login)| login.is_none()) {
-        return None;
+fn profile_for(dir: &Path) -> Profile {
+    let entries = PROJECTS.read().map(|e| e.clone()).unwrap_or_default();
+    if entries.iter().all(|(_, p)| *p == Profile::default()) {
+        return Profile::default();
     }
     pick(&entries, dir, checkout_of(dir))
 }
@@ -162,20 +176,32 @@ fn token_from(output: std::io::Result<std::process::Output>) -> String {
 }
 
 fn account_variables(
-    token: String,
+    token: Option<String>,
+    author: Option<&GitAuthor>,
     inherited_git_configs: usize,
     wslenv: Option<String>,
 ) -> Vec<(String, String)> {
-    let mut env = vec![("GH_TOKEN".to_string(), token)];
-    // The empty value drops every helper configured before it.
-    for (i, value) in ["", CREDENTIAL_HELPER].into_iter().enumerate() {
+    let mut env = Vec::new();
+    let mut configs: Vec<(&str, &str)> = Vec::new();
+    if let Some(token) = token {
+        env.push(("GH_TOKEN".to_string(), token));
+        // The empty value drops every helper configured before it.
+        configs.extend([(CREDENTIAL_KEY, ""), (CREDENTIAL_KEY, CREDENTIAL_HELPER)]);
+    }
+    if let Some(author) = author {
+        configs.extend([("user.name", &*author.name), ("user.email", &*author.email)]);
+    }
+    if configs.is_empty() {
+        return env;
+    }
+    for (i, (key, value)) in configs.iter().enumerate() {
         let n = inherited_git_configs + i;
-        env.push((format!("GIT_CONFIG_KEY_{n}"), CREDENTIAL_KEY.to_string()));
+        env.push((format!("GIT_CONFIG_KEY_{n}"), key.to_string()));
         env.push((format!("GIT_CONFIG_VALUE_{n}"), value.to_string()));
     }
     env.push((
         "GIT_CONFIG_COUNT".into(),
-        (inherited_git_configs + 2).to_string(),
+        (inherited_git_configs + configs.len()).to_string(),
     ));
     // WSL only receives the variables named here.
     let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
@@ -190,30 +216,36 @@ fn account_variables(
     env
 }
 
-fn environment(token: String) -> Vec<(String, String)> {
+fn environment(token: Option<String>, author: Option<&GitAuthor>) -> Vec<(String, String)> {
     let base = std::env::var("GIT_CONFIG_COUNT")
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
-    account_variables(token, base, std::env::var("WSLENV").ok())
+    account_variables(token, author, base, std::env::var("WSLENV").ok())
 }
 
 /// Blocking: for processes started from the UI thread.
-pub fn env_blocking(login: &str) -> Vec<(String, String)> {
-    environment(token_from(token_command(login).output()))
+pub fn env_blocking(profile: &Profile) -> Vec<(String, String)> {
+    let token = profile
+        .login
+        .as_deref()
+        .map(|login| token_from(token_command(login).output()));
+    environment(token, profile.author.as_ref())
 }
 
-async fn env(login: &str) -> Vec<(String, String)> {
+async fn token(login: &str) -> String {
     let mut cmd = Command::from(token_command(login));
     cmd.kill_on_drop(true);
-    environment(token_from(cmd.output().await))
+    token_from(cmd.output().await)
 }
 
 pub async fn env_for_dir(dir: &Path) -> Vec<(String, String)> {
-    match login_for(dir) {
-        Some(login) => env(&login).await,
-        None => Vec::new(),
-    }
+    let Profile { login, author } = profile_for(dir);
+    let token = match login {
+        Some(login) => Some(token(&login).await),
+        None => None,
+    };
+    environment(token, author.as_ref())
 }
 
 pub async fn env_for_call(program: &str, args: &[&str], dir: &Path) -> Vec<(String, String)> {
@@ -225,7 +257,26 @@ pub async fn env_for_call(program: &str, args: &[&str], dir: &Path) -> Vec<(Stri
 }
 
 pub fn has_account(dir: &Path) -> bool {
-    login_for(dir).is_some()
+    profile_for(dir).login.is_some()
+}
+
+pub async fn machine_author(dir: &Path) -> Option<GitAuthor> {
+    let args = ["config", "--get-regexp", r"^user\.(name|email)$"];
+    let out = super::capture_with_env("git", &args, dir, Vec::new())
+        .await
+        .ok()?;
+    // Git lists the values from the lowest to the highest priority.
+    let last = |key: &str| {
+        out.lines()
+            .filter_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+            .next_back()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    Some(GitAuthor {
+        name: last("user.name")?,
+        email: last("user.email")?,
+    })
 }
 
 fn parse_status(text: &str) -> Vec<Account> {
@@ -309,9 +360,26 @@ mod tests {
         );
     }
 
+    fn author() -> GitAuthor {
+        GitAuthor {
+            name: "Zoë Project".into(),
+            email: "zoe@example.com".into(),
+        }
+    }
+
+    fn get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        env.iter().find(|(n, _)| n == key).map(|(_, v)| v.as_str())
+    }
+
     #[test]
     fn folders_and_worktrees_find_their_project() {
-        let entry = |p: &str, l: Option<&str>| (normalized(Path::new(p)), l.map(str::to_string));
+        let entry = |p: &str, l: Option<&str>| {
+            let profile = Profile {
+                login: l.map(str::to_string),
+                author: None,
+            };
+            (normalized(Path::new(p)), profile)
+        };
         let entries = [
             entry("/home", Some("home")),
             entry("/home/code/app", Some("app")),
@@ -327,11 +395,11 @@ mod tests {
             });
             pick(&entries, Path::new(dir), checkout)
         };
-        assert_eq!(at("/home/code/app/src", None).as_deref(), Some("app"));
-        assert_eq!(at("/home/code/app/vendor", None), None);
+        assert_eq!(at("/home/code/app/src", None).login.as_deref(), Some("app"));
+        assert_eq!(at("/home/code/app/vendor", None).login, None);
         let worktree = Some(("/home/data/wt", Some("/home/code/app")));
-        assert_eq!(at("/home/data/wt", worktree).as_deref(), Some("app"));
-        assert_eq!(at("/elsewhere", None), None);
+        assert_eq!(at("/home/data/wt", worktree).login.as_deref(), Some("app"));
+        assert_eq!(at("/elsewhere", None), Profile::default());
     }
 
     #[test]
@@ -345,11 +413,92 @@ mod tests {
 
     #[test]
     fn inherited_git_config_and_wslenv_are_kept() {
-        let env = account_variables("t".into(), 1, Some("A/p".into()));
-        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("GIT_CONFIG_COUNT"), Some("3"));
-        assert_eq!(get("GIT_CONFIG_VALUE_1"), Some(""));
-        assert!(get("WSLENV").unwrap().starts_with("A/p:GH_TOKEN:"));
+        let env = account_variables(Some("t".into()), None, 1, Some("A/p".into()));
+        assert_eq!(get(&env, "GIT_CONFIG_COUNT"), Some("3"));
+        assert_eq!(get(&env, "GIT_CONFIG_VALUE_1"), Some(""));
+        assert!(get(&env, "WSLENV").unwrap().starts_with("A/p:GH_TOKEN:"));
+    }
+
+    #[test]
+    fn the_account_and_the_author_apply_on_their_own_or_together() {
+        let vars = |token: Option<&str>, author: Option<&GitAuthor>| {
+            account_variables(token.map(str::to_string), author, 0, None)
+        };
+        let author = author();
+
+        assert!(vars(None, None).is_empty());
+
+        let login = vars(Some("t"), None);
+        assert_eq!(get(&login, "GH_TOKEN"), Some("t"));
+        assert_eq!(get(&login, "GIT_CONFIG_COUNT"), Some("2"));
+        assert_eq!(get(&login, "GIT_CONFIG_KEY_1"), Some(CREDENTIAL_KEY));
+        assert_eq!(get(&login, "GIT_CONFIG_VALUE_1"), Some(CREDENTIAL_HELPER));
+        assert_eq!(get(&login, "GIT_CONFIG_KEY_2"), None);
+
+        let alone = vars(None, Some(&author));
+        assert_eq!(get(&alone, "GH_TOKEN"), None);
+        assert_eq!(get(&alone, "GIT_CONFIG_COUNT"), Some("2"));
+        assert_eq!(get(&alone, "GIT_CONFIG_KEY_0"), Some("user.name"));
+        assert_eq!(get(&alone, "GIT_CONFIG_VALUE_1"), Some("zoe@example.com"));
+        assert!(get(&alone, "WSLENV").unwrap().contains("GIT_CONFIG_KEY_0"));
+
+        let both = vars(Some("t"), Some(&author));
+        assert_eq!(get(&both, "GIT_CONFIG_COUNT"), Some("4"));
+        assert_eq!(get(&both, "GIT_CONFIG_KEY_1"), Some(CREDENTIAL_KEY));
+        assert_eq!(get(&both, "GIT_CONFIG_KEY_2"), Some("user.name"));
+        assert_eq!(get(&both, "GIT_CONFIG_VALUE_2"), Some("Zoë Project"));
+    }
+
+    #[tokio::test]
+    async fn git_commits_as_the_injected_author() {
+        let repo = std::env::temp_dir().join(format!("agentory-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let env = account_variables(None, Some(&author()), 0, None);
+        let git = async |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                // Either would win over `user.*`.
+                .env_remove("GIT_AUTHOR_NAME")
+                .env_remove("GIT_AUTHOR_EMAIL")
+                .env_remove("GIT_COMMITTER_NAME")
+                .env_remove("GIT_COMMITTER_EMAIL")
+                .envs(env.clone())
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init"]).await;
+        git(&["config", "user.name", "Local"]).await;
+        git(&["config", "user.email", "local@example.com"]).await;
+        git(&["config", "commit.gpgsign", "false"]).await;
+        git(&["commit", "--allow-empty", "-m", "x"]).await;
+        assert_eq!(
+            git(&["log", "-1", "--format=%an|%ae|%cn|%ce"]).await,
+            "Zoë Project|zoe@example.com|Zoë Project|zoe@example.com"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[tokio::test]
+    async fn the_machine_author_is_the_one_in_the_repo_config() {
+        let repo = std::env::temp_dir().join(format!("agentory-machine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init"][..],
+            &["config", "user.name", "Local Name"],
+            &["config", "user.email", "local@example.com"],
+        ] {
+            crate::backend::sh(&repo, args).await;
+        }
+        let found = machine_author(&repo).await.unwrap();
+        assert_eq!(found.name, "Local Name");
+        assert_eq!(found.email, "local@example.com");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// Git itself must take the token over any helper the machine has configured.
@@ -359,7 +508,7 @@ mod tests {
 
         let mut child = Command::new("git")
             .args(["credential", "fill"])
-            .envs(account_variables("secret".into(), 0, None))
+            .envs(account_variables(Some("secret".into()), None, 0, None))
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -15,6 +15,26 @@ fn chosen_model(saved: &BTreeMap<String, String>, key: &str) -> Option<&'static 
     MODEL_CHOICES[1..].iter().copied().find(|m| m == name)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+impl GitAuthor {
+    /// `None` when the author is incomplete or git would not record it as typed.
+    pub fn parse(name: &str, email: &str) -> Option<Self> {
+        let (name, email) = (single_line(name), single_line(email));
+        let named = name.chars().any(char::is_alphanumeric);
+        let bracketed = [&name, &email].iter().any(|v| v.contains(['<', '>']));
+        let addressed = !email.contains(char::is_whitespace)
+            && email
+                .split_once('@')
+                .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty());
+        (named && !bracketed && addressed).then_some(Self { name, email })
+    }
+}
+
 /// A folder the user added to the sidebar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,12 +82,23 @@ pub struct Project {
         skip_serializing_if = "Option::is_none"
     )]
     pub github_account: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "author_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub git_author: Option<GitAuthor>,
 }
 
 pub fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(serde_json::Value::deserialize(d)?
         .as_str()
         .map(str::to_string))
+}
+
+/// A wrong shape reads as unset, so one bad entry does not lose the project list.
+fn author_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GitAuthor>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 pub fn single_line(raw: &str) -> String {
@@ -154,6 +185,7 @@ impl Project {
             docs_dir: None,
             issues_dir: None,
             github_account: None,
+            git_author: None,
         }
     }
 
@@ -217,6 +249,7 @@ impl Project {
             docs_dir: None,
             issues_dir: None,
             github_account: None,
+            git_author: None,
         }
     }
 
@@ -419,5 +452,57 @@ mod tests {
         );
         assert_eq!(HookEvent::Notification.status(), SessionStatus::NeedsInput);
         assert_eq!(HookEvent::parse("nope"), None);
+    }
+}
+
+#[cfg(test)]
+mod author_tests {
+    use super::*;
+
+    fn project(extra: &str) -> Project {
+        let json = format!(r#"{{"id":"p1","name":"app","path":"/app"{extra}}}"#);
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn a_missing_or_malformed_author_reads_as_unset() {
+        for extra in [
+            "",
+            r#","gitAuthor":null"#,
+            r#","gitAuthor":"Ada""#,
+            r#","gitAuthor":{"name":"Ada"}"#,
+            r#","gitAuthor":{"name":1,"email":"a@b"}"#,
+        ] {
+            assert_eq!(project(extra).git_author, None, "{extra}");
+        }
+    }
+
+    #[test]
+    fn only_a_complete_author_parses() {
+        let parsed = GitAuthor::parse(" Zoë\r\nProject ", " zoe@example.com\n").unwrap();
+        assert_eq!(parsed.name, "Zoë Project");
+        assert_eq!(parsed.email, "zoe@example.com");
+        for (name, email) in [
+            ("", "a@b"),
+            ("  ", "a@b"),
+            ("...", "a@b"),
+            ("Ada", ""),
+            ("Ada <x>", "a@b"),
+            ("Ada", "<a@b>"),
+            ("Ada", "ada.example.com"),
+            ("Ada", "@example.com"),
+            ("Ada", "ada@"),
+            ("Ada", "ada @example.com"),
+        ] {
+            assert_eq!(GitAuthor::parse(name, email), None, "{name:?} {email:?}");
+        }
+    }
+
+    #[test]
+    fn an_author_survives_a_round_trip() {
+        let saved = project(r#","gitAuthor":{"name":"Ada","email":"ada@example.com"}"#);
+        assert_eq!(saved.git_author.as_ref().unwrap().name, "Ada");
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), saved);
     }
 }

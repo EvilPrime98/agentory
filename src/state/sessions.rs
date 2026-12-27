@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Window};
 
 use crate::app::AppRoot;
-use crate::backend::account;
+use crate::backend::account::{self, Profile};
 use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
 use crate::backend::transcripts;
@@ -139,7 +139,7 @@ impl SessionKind {
 #[derive(Clone)]
 enum GhAccount {
     Untouched,
-    Project(Option<String>),
+    Project(Profile),
 }
 
 pub struct Session {
@@ -331,10 +331,10 @@ impl SessionsStore {
         })
     }
 
-    pub fn on_other_account(&self, project_id: &str, login: Option<&str>) -> usize {
+    pub fn on_other_account(&self, project_id: &str, profile: &Profile) -> usize {
         self.for_project(project_id)
             .filter(|s| s.status != SessionStatus::Exited)
-            .filter(|s| matches!(&s.gh_account, GhAccount::Project(a) if a.as_deref() != login))
+            .filter(|s| matches!(&s.gh_account, GhAccount::Project(p) if p != profile))
             .count()
     }
 
@@ -441,9 +441,8 @@ impl SessionsStore {
             env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
             env.push(("CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT".into(), "1".into()));
         }
-        if let Some(login) = &project.github_account {
-            env.extend(account::env_blocking(login));
-        }
+        let profile = Profile::of(project);
+        env.extend(account::env_blocking(&profile));
         let spawned = pty::spawn(SpawnSpec {
             program,
             args,
@@ -493,7 +492,7 @@ impl SessionsStore {
             status: SessionStatus::Starting,
             applied_event_at: None,
             answers_when_asked: None,
-            gh_account: GhAccount::Project(project.github_account.clone()),
+            gh_account: GhAccount::Project(profile),
             terminal,
             live: cx.new(|_| Live::default()),
             _exit_sub: exit_sub,
@@ -547,7 +546,7 @@ impl SessionsStore {
         font_size: f32,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let account = GhAccount::Project(project.github_account.clone());
+        let account = GhAccount::Project(Profile::of(project));
         self.open_shell(project, shell, cwd, font_size, account, cx)
     }
 
@@ -563,8 +562,7 @@ impl SessionsStore {
         let id = new_id("t");
         let (rows, cols) = (30, 100);
         let env = match &account {
-            GhAccount::Project(Some(login)) => account::env_blocking(login),
-            GhAccount::Project(None) => Vec::new(),
+            GhAccount::Project(profile) => account::env_blocking(profile),
             GhAccount::Untouched => vec![(
                 "PATH".into(),
                 augmented_path().to_string_lossy().into_owned(),
@@ -1414,6 +1412,7 @@ fn self_project(clone_dir: PathBuf) -> Project {
         docs_dir: None,
         issues_dir: None,
         github_account: None,
+        git_author: None,
     }
 }
 
