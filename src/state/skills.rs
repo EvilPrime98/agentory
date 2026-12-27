@@ -1,6 +1,6 @@
 //! Skills of the selected project, through the built-in `spm`: read from disk, mutate through `backend::spm`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -17,6 +17,7 @@ use crate::ui::toast;
 pub struct SkillsStore {
     pub project: Option<PathBuf>,
     pub snapshot: Snapshot,
+    pub declared_models: BTreeMap<String, String>,
     pub doctor: Option<DoctorReport>,
     /// Skills in the repo pool (`spm available`), installed ones included.
     pub available: Vec<AvailableSkill>,
@@ -45,6 +46,7 @@ impl SkillsStore {
         self.project = project;
         self.generation += 1;
         self.snapshot = Snapshot::default();
+        self.declared_models.clear();
         self.doctor = None;
         self.outdated.clear();
         self.available.clear();
@@ -131,10 +133,16 @@ impl SkillsStore {
         };
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let snapshot = runtime::run(async move { spm::read_snapshot(&dir) }).await;
+            let (snapshot, models) = runtime::run(async move {
+                let snapshot = spm::read_snapshot(&dir);
+                let models = spm::declared_models(&dir, &snapshot.installed);
+                (snapshot, models)
+            })
+            .await;
             this.update(cx, |s, cx| {
                 if s.generation == generation {
                     s.snapshot = snapshot;
+                    s.declared_models = models;
                     s.revision += 1;
                     cx.notify();
                 }

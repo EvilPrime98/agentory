@@ -7,6 +7,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub const GLOBAL_ID: &str = "global";
 
+/// Models a session can start on. The first means "not set": Claude Code's settings decide.
+pub const MODEL_CHOICES: [&str; 5] = ["default", "fable", "opus", "sonnet", "haiku"];
+
+fn chosen_model(saved: &BTreeMap<String, String>, key: &str) -> Option<&'static str> {
+    let name = saved.get(key)?;
+    MODEL_CHOICES[1..].iter().copied().find(|m| m == name)
+}
+
 /// A folder the user added to the sidebar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +33,11 @@ pub struct Project {
     pub use_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_args: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_models: BTreeMap<String, String>,
+    /// Keyed by the doc's path relative to the project.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub doc_models: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_shell: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +76,12 @@ pub fn single_line(raw: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// What to save when `picked` is chosen for a skill that declares `declared`. `None` removes the
+/// entry, so the skill keeps following its file.
+pub fn skill_model_entry<'a>(picked: Option<&'a str>, declared: Option<&str>) -> Option<&'a str> {
+    (picked != declared).then(|| picked.unwrap_or(MODEL_CHOICES[0]))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +146,8 @@ impl Project {
             path,
             use_worktree: None,
             skill_args: BTreeMap::new(),
+            skill_models: BTreeMap::new(),
+            doc_models: BTreeMap::new(),
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
@@ -153,6 +174,19 @@ impl Project {
         true
     }
 
+    pub fn skill_model(&self, skill: &str, declared: Option<&str>) -> Option<String> {
+        if self.skill_models.get(skill).map(String::as_str) == Some(MODEL_CHOICES[0]) {
+            return None;
+        }
+        chosen_model(&self.skill_models, skill)
+            .or(declared)
+            .map(str::to_string)
+    }
+
+    pub fn doc_model(&self, path: &str) -> Option<&'static str> {
+        chosen_model(&self.doc_models, path)
+    }
+
     pub fn folder_override(&self, folder: Folder) -> Option<&str> {
         match folder {
             Folder::Docs => self.docs_dir.as_deref(),
@@ -175,6 +209,8 @@ impl Project {
             path: dirs::home_dir().unwrap_or_default(),
             use_worktree: None,
             skill_args: BTreeMap::new(),
+            skill_models: BTreeMap::new(),
+            doc_models: BTreeMap::new(),
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
@@ -251,6 +287,45 @@ mod folder_tests {
         let mut global = Project::global();
         assert!(!global.set_custom_name("Home"));
         assert_eq!(global.display_name(), "Global");
+    }
+
+    #[test]
+    fn saved_models_are_optional_and_survive_a_round_trip() {
+        let mut p: Project = serde_json::from_str(r#"{"id":"p","name":"n","path":"/p"}"#).unwrap();
+        assert!(p.skill_models.is_empty() && p.doc_models.is_empty());
+        p.skill_models.insert("com".into(), "haiku".into());
+        p.doc_models.insert("docs/a.md".into(), "opus".into());
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn only_a_known_alias_is_passed_on() {
+        let mut p = Project::global();
+        for (key, model) in [("a", "haiku"), ("b", "default"), ("c", "gpt")] {
+            p.skill_models.insert(key.into(), model.into());
+            p.doc_models.insert(key.into(), model.into());
+        }
+        assert_eq!(p.doc_model("a"), Some("haiku"));
+        assert_eq!(p.skill_model("a", None).as_deref(), Some("haiku"));
+        for key in ["b", "c", "missing"] {
+            assert_eq!(p.doc_model(key), None);
+            assert_eq!(p.skill_model(key, None), None);
+        }
+    }
+
+    #[test]
+    fn a_declared_model_is_used_until_another_is_picked() {
+        let mut p = Project::global();
+        let declared = Some("claude-opus-5-5");
+        assert_eq!(p.skill_model("s", declared).as_deref(), declared);
+        for (picked, runs_on) in [(Some("haiku"), Some("haiku")), (None, None)] {
+            let entry = skill_model_entry(picked, declared).unwrap();
+            p.skill_models.insert("s".into(), entry.into());
+            assert_eq!(p.skill_model("s", declared).as_deref(), runs_on);
+        }
+        assert_eq!(skill_model_entry(declared, declared), None);
+        assert_eq!(skill_model_entry(None, None), None);
     }
 
     #[test]

@@ -28,6 +28,7 @@ icons! {
     ArrowUp => "arrow-up",
     Branch => "branch",
     Burger => "burger",
+    Check => "check",
     ChevronDown => "chevron-down",
     ChevronRight => "chevron-right",
     Close => "close",

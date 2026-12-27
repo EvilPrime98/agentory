@@ -1,6 +1,6 @@
 //! The project list shown in the sidebar, persisted in `<config dir>/Agentory/projects.json`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use gpui::Context;
@@ -55,11 +55,27 @@ pub fn write_saved(projects: &[&Project]) -> std::io::Result<()> {
     })
 }
 
+/// Global is rebuilt on load, so it is saved only when it holds what `assemble` copies over.
+fn has_global_data(global: &Project) -> bool {
+    !global.skill_args.is_empty()
+        || !global.skill_models.is_empty()
+        || !global.doc_models.is_empty()
+}
+
+fn set_entry(map: &mut BTreeMap<String, String>, key: &str, value: Option<&str>) -> bool {
+    match value {
+        Some(v) => map.insert(key.to_string(), v.to_string()).as_deref() != Some(v),
+        None => map.remove(key).is_some(),
+    }
+}
+
 fn assemble(saved: Vec<Project>) -> Vec<Project> {
     let (globals, rest): (Vec<_>, Vec<_>) = saved.into_iter().partition(Project::is_global);
     let mut global = Project::global();
     if let Some(saved) = globals.into_iter().next() {
         global.skill_args = saved.skill_args;
+        global.skill_models = saved.skill_models;
+        global.doc_models = saved.doc_models;
     }
     let mut items = vec![global];
     items.extend(rest);
@@ -186,7 +202,7 @@ impl ProjectsStore {
         let kept: Vec<&Project> = self
             .items
             .iter()
-            .filter(|p| !p.is_global() || !p.skill_args.is_empty())
+            .filter(|p| !p.is_global() || has_global_data(p))
             .collect();
         if let Err(e) = write_saved(&kept) {
             tracing::warn!("could not save projects: {e}");
@@ -301,16 +317,42 @@ impl ProjectsStore {
             return;
         };
         let args = args.trim();
-        let changed = if args.is_empty() {
-            project.skill_args.remove(skill).is_some()
-        } else {
-            project
-                .skill_args
-                .insert(skill.to_string(), args.to_string())
-                .as_deref()
-                != Some(args)
+        let value = (!args.is_empty()).then_some(args);
+        if set_entry(&mut project.skill_args, skill, value) {
+            self.save();
+            self.revision += 1;
+            cx.notify();
+        }
+    }
+
+    pub fn set_skill_model(
+        &mut self,
+        id: &str,
+        skill: &str,
+        model: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
         };
-        if changed {
+        if set_entry(&mut project.skill_models, skill, model) {
+            self.save();
+            self.revision += 1;
+            cx.notify();
+        }
+    }
+
+    pub fn set_doc_model(
+        &mut self,
+        id: &str,
+        path: &str,
+        model: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if set_entry(&mut project.doc_models, path, model) {
             self.save();
             self.revision += 1;
             cx.notify();
@@ -398,5 +440,37 @@ impl ProjectsStore {
             self.revision += 1;
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assemble_keeps_what_global_saved() {
+        let mut saved = Project::global();
+        saved.skill_args.insert("com".into(), "--apply".into());
+        saved.skill_models.insert("com".into(), "haiku".into());
+        saved.doc_models.insert("docs/a.md".into(), "opus".into());
+        let global = assemble(vec![saved.clone()]).remove(0);
+        assert_eq!(global.skill_args, saved.skill_args);
+        assert_eq!(global.skill_models, saved.skill_models);
+        assert_eq!(global.doc_models, saved.doc_models);
+    }
+
+    #[test]
+    fn global_is_saved_for_a_model_alone() {
+        let mut global = Project::global();
+        assert!(!has_global_data(&global));
+        assert!(set_entry(&mut global.doc_models, "docs/a.md", Some("opus")));
+        assert!(has_global_data(&global));
+        assert!(!set_entry(
+            &mut global.doc_models,
+            "docs/a.md",
+            Some("opus")
+        ));
+        assert!(set_entry(&mut global.doc_models, "docs/a.md", None));
+        assert!(!has_global_data(&global));
     }
 }

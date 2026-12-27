@@ -338,6 +338,7 @@ impl GithubPage {
                             i,
                             "issue",
                             f,
+                            None,
                             cx.listener(move |this, _, _, cx| {
                                 cx.emit(Navigate(Route::DocPreview(
                                     this.project_id.clone(),

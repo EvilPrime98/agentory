@@ -5,6 +5,7 @@ pub mod dropdown;
 pub mod fold;
 pub mod highlight;
 pub mod markdown;
+pub mod model_picker;
 pub mod preview;
 pub mod scrollbar;
 pub mod segmented;

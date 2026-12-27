@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::backend::completions::{self, Trigger};
 use crate::i18n::{t, t_args};
-use crate::model::{SessionStatus, new_id};
+use crate::model::{MODEL_CHOICES, SessionStatus, new_id};
 use crate::ui::chat::ChatView;
 use crate::ui::components::button::small_button;
 use crate::ui::components::text_area::TextArea;
@@ -18,7 +18,6 @@ use crate::ui::theme;
 const MIN_ROWS: usize = 3;
 const MAX_ROWS: usize = 12;
 const ESC: &[u8] = b"\x1b";
-const MODELS: [&str; 5] = ["default", "fable", "opus", "sonnet", "haiku"];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const TAKE_BACK_DELAY: Duration = Duration::from_millis(400);
 const HISTORY_RESULTS: usize = 8;
@@ -160,7 +159,7 @@ impl ChatView {
     fn menu(&self, cx: &gpui::App) -> Option<Menu> {
         if let Some(picker) = self.picker {
             let values: &[&str] = match picker {
-                Picker::Model => &MODELS,
+                Picker::Model => &MODEL_CHOICES,
                 Picker::Effort => &EFFORTS,
             };
             return Some(Menu {

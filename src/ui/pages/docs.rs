@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use super::skills::{card, icon_button, muted_note, row_base};
@@ -11,6 +12,7 @@ use crate::model::Folder;
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::sessions;
+use crate::ui::components::model_picker::{ModelMenu, model_button, model_menu};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::icons::{Icon, icon};
@@ -35,6 +37,8 @@ pub struct DocsPage {
     project_id: String,
     folder: String,
     scan: Scan,
+    menu_focus: FocusHandle,
+    model_menu: Option<ModelMenu>,
     _subs: Vec<Subscription>,
 }
 
@@ -130,6 +134,7 @@ pub(super) fn md_row(
     index: usize,
     kind: &str,
     doc: &Doc,
+    model: Option<AnyElement>,
     view: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     work: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     delete: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -158,6 +163,7 @@ pub(super) fn md_row(
                     )
                 }),
         )
+        .children(model)
         .child(icon_button(
             SharedString::from(format!("view-{kind}-{}", doc.rel)),
             Icon::Eye,
@@ -180,7 +186,11 @@ impl DocsPage {
     pub fn new(stores: Stores, project_id: String, cx: &mut Context<Self>) -> Self {
         let subs = vec![
             cx.observe(&stores.prefs, |this, _, cx| this.follow_folder(cx)),
-            cx.observe(&stores.projects, |this, _, cx| this.follow_folder(cx)),
+            cx.observe(&stores.projects, |this, _, cx| {
+                this.follow_folder(cx);
+                // A chosen model changes no folder.
+                cx.notify();
+            }),
         ];
         let mut this = Self {
             scrollbar: Scrollbar::new(),
@@ -188,6 +198,8 @@ impl DocsPage {
             project_id,
             folder: String::new(),
             scan: Scan::NoFolder,
+            menu_focus: cx.focus_handle(),
+            model_menu: None,
             _subs: subs,
         };
         this.rescan(cx);
@@ -221,14 +233,48 @@ impl DocsPage {
         cx.notify();
     }
 
+    fn saved_model(&self, path: &str, cx: &Context<Self>) -> Option<&'static str> {
+        self.stores
+            .projects
+            .read(cx)
+            .get(&self.project_id)
+            .and_then(|p| p.doc_model(path))
+    }
+
+    fn model_menu_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.model_menu.as_ref()?;
+        let current = self.saved_model(&menu.key, cx);
+        let (project, path) = (self.project_id.clone(), menu.key.clone());
+        let projects = self.stores.projects.clone();
+        let page = cx.entity();
+        Some(model_menu(
+            menu,
+            current,
+            None,
+            t("skills.model.default").into(),
+            &self.menu_focus,
+            move |model, cx| {
+                projects.update(cx, |p, cx| p.set_doc_model(&project, &path, model, cx));
+            },
+            move |_, cx| {
+                page.update(cx, |this, cx| {
+                    this.model_menu = None;
+                    cx.notify();
+                })
+            },
+        ))
+    }
+
     fn start_working(&self, rel: &str, cx: &mut Context<Self>) {
+        let path = format!("{}/{rel}", self.folder);
+        let model = self.saved_model(&path, cx).map(str::to_string);
         let prefs = &self.stores.prefs.read(cx).prefs;
-        let mut input = prefs.doc_prompt_for(&format!("{}/{rel}", self.folder));
+        let mut input = prefs.doc_prompt_for(&path);
         if prefs.send_doc_prompt {
             // Enter, so the prefilled mention is submitted.
             input.push('\r');
         }
-        sessions::begin_new_input(&self.project_id, Some(input), cx);
+        sessions::begin_new_on(&self.project_id, Some(input), model, cx);
         cx.emit(Navigate(Route::Sessions));
     }
 
@@ -251,6 +297,8 @@ impl DocsPage {
 
 impl Render for DocsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let default_label: SharedString = t("skills.model.default").into();
+        let model_hint: SharedString = t("docs.model.hint").into();
         let (count, body): (Option<usize>, Vec<AnyElement>) = match &self.scan {
             Scan::NoFolder => (
                 None,
@@ -273,10 +321,26 @@ impl Render for DocsPage {
                     .map(|(i, doc)| {
                         let (work_rel, del_rel, view_rel) =
                             (doc.rel.clone(), doc.rel.clone(), doc.rel.clone());
+                        let path = format!("{}/{}", self.folder, doc.rel);
+                        let model = model_button(
+                            SharedString::from(format!("model-doc-{}", doc.rel)),
+                            self.saved_model(&path, cx),
+                            &default_label,
+                            &model_hint,
+                            cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                this.model_menu = Some(ModelMenu {
+                                    key: path.clone(),
+                                    position: e.position(),
+                                });
+                                window.focus(&this.menu_focus, cx);
+                                cx.notify();
+                            }),
+                        );
                         md_row(
                             i,
                             "doc",
                             doc,
+                            Some(model),
                             cx.listener(move |this, _, _, cx| {
                                 cx.emit(Navigate(Route::DocPreview(
                                     this.project_id.clone(),
@@ -293,7 +357,8 @@ impl Render for DocsPage {
             ),
         };
 
-        self.scrollbar.overlay(
+        let menu = self.model_menu_popup(cx);
+        let page = self.scrollbar.overlay(
             div()
                 .id("docs-scroll")
                 .flex()
@@ -344,7 +409,15 @@ impl Render for DocsPage {
                                 .child(card(&t("docs.card.files"), count, None, body)),
                         ),
                 ),
-        )
+        );
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(page)
+            .children(menu)
     }
 }
 

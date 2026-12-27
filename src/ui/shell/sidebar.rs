@@ -570,7 +570,7 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-bare".into(),
                     disabled: false,
-                    icon: Icon::Plus,
+                    icon: Some(Icon::Plus),
                     label: t("sidebar.new_bare_session").into(),
                     on_click: std::rc::Rc::new(move |_, cx| {
                         sessions::begin_bare(&bare_id, cx);
@@ -580,7 +580,7 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-focus".into(),
                     disabled: false,
-                    icon: Icon::Eye,
+                    icon: Some(Icon::Eye),
                     label: t(
                         if self.stores.projects.read(cx).focused() == Some(id.as_str()) {
                             "sidebar.unfocus"
@@ -596,11 +596,11 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-isolate".into(),
                     disabled: false,
-                    icon: if menu.isolated {
+                    icon: Some(if menu.isolated {
                         Icon::LockOpen
                     } else {
                         Icon::Lock
-                    },
+                    }),
                     label: t(if menu.isolated {
                         "sidebar.unisolate"
                     } else {
@@ -614,7 +614,7 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-rename".into(),
                     disabled: false,
-                    icon: Icon::Pencil,
+                    icon: Some(Icon::Pencil),
                     label: t("sidebar.rename").into(),
                     on_click: std::rc::Rc::new(move |_, cx| {
                         let project = projects.read(cx).get(&rename_id).cloned();

@@ -795,7 +795,7 @@ impl GitPage {
         let p = page.clone();
         items.push(MenuItem {
             id: "git-ignore-exact".into(),
-            icon: Icon::Eye,
+            icon: Some(Icon::Eye),
             disabled: !enabled,
             label: t_args("git.ignore.file", &[("name", &name)]).into(),
             on_click: std::rc::Rc::new(move |_, cx| {
@@ -811,7 +811,7 @@ impl GitPage {
             let rule = format!("*.{ext}");
             items.push(MenuItem {
                 id: "git-ignore-ext".into(),
-                icon: Icon::Eye,
+                icon: Some(Icon::Eye),
                 disabled: !enabled,
                 label: t_args("git.ignore.ext", &[("ext", ext)]).into(),
                 on_click: std::rc::Rc::new(move |_, cx| {
