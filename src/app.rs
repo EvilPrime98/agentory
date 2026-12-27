@@ -420,14 +420,18 @@ impl AppRoot {
         });
     }
 
-    /// Run `leave` now, or after a confirmation when the skill editor holds unsaved edits.
+    /// Run `leave` now, or after a confirmation when the page holds unsaved edits.
     fn leave_guarded(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         leave: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let dirty = matches!(&self.page, Page::SkillEditor(p) if p.read(cx).is_dirty(cx));
+        let dirty = match &self.page {
+            Page::SkillEditor(p) => p.read(cx).is_dirty(cx),
+            Page::Skills(p) => p.read(cx).has_draft(cx),
+            _ => false,
+        };
         if !dirty {
             return leave(self, window, cx);
         }
@@ -442,6 +446,14 @@ impl AppRoot {
                         root.update(cx, |root, cx| leave(root, window, cx))
                     })
                     .ok();
+            } else {
+                // The sidebar selects its project before it navigates. Staying on the page, its
+                // own project has to be selected again, or Create would write into the other one.
+                root.update(cx, |root, cx| {
+                    if let Route::Skills(id) | Route::SkillEditor(id, _) = root.history.current() {
+                        root.stores.projects.update(cx, |p, cx| p.select(id, cx));
+                    }
+                });
             }
         });
     }

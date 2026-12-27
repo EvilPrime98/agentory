@@ -134,7 +134,7 @@ struct Capture {
     _intercept: Subscription,
 }
 
-fn capitalize(word: &str) -> String {
+pub(super) fn capitalize(word: &str) -> String {
     let mut c = word.chars();
     c.next().map_or(String::new(), |f| {
         f.to_uppercase().chain(c).collect::<String>()
