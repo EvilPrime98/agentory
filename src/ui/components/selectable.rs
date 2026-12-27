@@ -10,7 +10,6 @@ use gpui::{
 
 use crate::ui::theme;
 
-/// How far from any text a press still starts a selection.
 const GRAB_SLOP: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -141,11 +140,9 @@ impl Registry {
     }
 }
 
-/// A mouse selection over the text drawn through its sinks, kept between frames.
 #[derive(Default)]
 pub struct TextSelection {
     blocks: Registry,
-    /// Anchor and head, in the order they were picked.
     range: Option<(Pos, Pos)>,
     dragging: bool,
     pointer: Point<Pixels>,
@@ -157,7 +154,6 @@ impl TextSelection {
         self.blocks.new_frame();
     }
 
-    /// Forget everything, for when the text is replaced.
     pub fn reset(&mut self) {
         self.blocks.reset();
         self.range = None;
@@ -177,7 +173,6 @@ impl TextSelection {
         self.dragging = self.range.is_some();
     }
 
-    /// Returns true when the view must be redrawn.
     pub fn drag(&mut self, ev: &MouseMoveEvent) -> bool {
         if !self.dragging {
             return false;
@@ -191,7 +186,6 @@ impl TextSelection {
         true
     }
 
-    /// Returns true when the view must be redrawn.
     pub fn release(&mut self) -> bool {
         if !self.dragging {
             return false;
@@ -203,14 +197,13 @@ impl TextSelection {
         true
     }
 
-    /// While dragging outside `view`: how far to scroll this frame, negative is up.
     pub fn edge_step(&self, view: Bounds<Pixels>) -> Option<f32> {
         if !self.dragging {
             return None;
         }
         let y = self.pointer.y;
         let past = if y < view.top() {
-            -f32::from(view.top() - y)
+            f32::from(y - view.top())
         } else if y > view.bottom() {
             f32::from(y - view.bottom())
         } else {
@@ -219,7 +212,6 @@ impl TextSelection {
         Some(past.signum() * (past.abs() * 10.0).clamp(80.0, 4000.0) / 60.0)
     }
 
-    /// Extends the selection to the text now under the pointer.
     pub fn follow_pointer(&mut self) {
         if let Some(head) = self.blocks.hit(self.pointer, None)
             && let Some((anchor, _)) = self.range
@@ -228,7 +220,6 @@ impl TextSelection {
         }
     }
 
-    /// The selected text; `None` when nothing is selected.
     pub fn text(&self) -> Option<String> {
         let (a, b) = self.range.filter(|(a, b)| a != b)?;
         Some(self.blocks.copy(a, b)).filter(|text| !text.is_empty())

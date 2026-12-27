@@ -10,7 +10,6 @@ use super::smooth_scroll::SmoothScroll;
 use crate::i18n::t;
 use crate::ui::theme;
 
-/// A scrolling Markdown document whose text can be selected and copied.
 pub struct Preview {
     id: &'static str,
     text: String,
@@ -30,7 +29,6 @@ impl Preview {
         }
     }
 
-    /// Ignores equal text; otherwise clears the selection and redraws.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         if text == self.text {
             return;
@@ -40,7 +38,6 @@ impl Preview {
         cx.notify();
     }
 
-    /// Scrolls while a drag is held past the top or bottom edge.
     fn autoscroll(&mut self, window: &mut Window) {
         let Some(step) = self.selection.edge_step(self.scroll.viewport()) else {
             return;
