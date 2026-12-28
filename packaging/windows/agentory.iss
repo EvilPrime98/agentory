@@ -42,6 +42,8 @@ Source: "..\..\dist\Agentory\agentory.exe"; DestDir: "{userappdata}\Agentory\bin
 ; Voice dictation libraries must sit next to the exe that runs: without them Windows loads an older
 ; onnxruntime.dll from System32 and the app crashes.
 Source: "..\..\dist\Agentory\*.dll"; DestDir: "{userappdata}\Agentory\bin"; Flags: ignoreversion skipifsourcedoesntexist
+; The ConPTY used on Windows 10; the app looks for it in this folder beside the exe.
+Source: "..\..\dist\Agentory\conpty\*"; DestDir: "{userappdata}\Agentory\bin\conpty"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Agentory"; Filename: "{app}\agentory-helper.exe"; Parameters: "launch"; IconFilename: "{app}\agentory.exe"

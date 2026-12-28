@@ -6,9 +6,11 @@
 # Layout:
 #   agentory(.exe)      the app (fonts and icons are embedded)
 #   agentory-helper.exe Windows only: launches the app and swaps/reverts self-built exes
+#   conpty/             Windows only: Microsoft's conpty.dll and OpenConsole.exe, for Windows 10
 #   LICENSE, NOTICE.txt
 #
-# Needs: cargo. `claude` and `git` are looked up on the user's PATH at run time.
+# Needs: cargo, and on Windows access to nuget.org. `claude` and `git` are looked up on the user's
+# PATH at run time.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,6 +34,10 @@ mkdir -p "$OUT"
 cp "$HERE/target/release/agentory$EXE" "$OUT/"
 [ -n "$EXE" ] && cp "$HERE/target/release/agentory-helper$EXE" "$OUT/" || true
 [ -n "$EXE" ] && cp "$HERE"/target/release/*.dll "$OUT/" || true
+if [ -n "$EXE" ]; then
+  powershell.exe -NoProfile -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$HERE/scripts/fetch-conpty.ps1")" -OutputDirectory "$(cygpath -w "$OUT/conpty")"
+fi
 
 cp "$HERE/packaging/NOTICE.txt" "$OUT/NOTICE.txt"
 [ -f "$HERE/LICENSE" ] && cp "$HERE/LICENSE" "$OUT/LICENSE" || true

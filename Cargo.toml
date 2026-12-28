@@ -49,7 +49,7 @@ cpal = { version = "0.16", optional = true }
 sherpa-onnx = { version = "2.0.2", default-features = false, features = ["shared"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation", "Win32_System_Registry", "Win32_System_Console", "Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation", "Win32_System_Registry", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [build-dependencies]
 winresource = "0.1"
