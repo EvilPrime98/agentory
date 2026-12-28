@@ -129,6 +129,7 @@ AGENTORY_OPEN=settings # open a page at startup (settings or sessions)
 AGENTORY_AUTOSTART=1   # start a session in the selected project
 AGENTORY_CONFIG_DIR=<dir> # use another preferences/projects folder
 AGENTORY_GRAPHIFY=<exe>   # graphify binary to run instead of the one on PATH
+AGENTORY_CONPTY=bundled   # Windows: use the ConPTY in conpty/ beside the exe, or `system` not to
 ```
 
 </details>

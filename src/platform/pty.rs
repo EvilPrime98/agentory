@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::platform::conpty;
+
 /// Everything needed to start a process in a PTY.
 pub struct SpawnSpec {
     pub program: String,
@@ -112,15 +114,12 @@ impl Pty for PortablePty {
 }
 
 pub fn forwards_fullscreen_modes() -> bool {
-    if !cfg!(windows) {
-        return true;
-    }
-    sysinfo::System::kernel_version()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .is_none_or(|build| build >= 22000)
+    conpty::use_bundled() || conpty::system_forwards_modes()
 }
 
 pub fn spawn(spec: SpawnSpec) -> Result<Spawned> {
+    // Before the first pseudo-terminal: `portable-pty` picks its ConPTY then.
+    conpty::use_bundled();
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: spec.rows,
