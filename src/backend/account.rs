@@ -262,7 +262,7 @@ pub fn has_account(dir: &Path) -> bool {
 
 pub async fn machine_author(dir: &Path) -> Option<GitAuthor> {
     let args = ["config", "--get-regexp", r"^user\.(name|email)$"];
-    let out = super::capture_with_env("git", &args, dir, Vec::new())
+    let out = super::capture_with_env("git", &args, dir, Vec::new(), false)
         .await
         .ok()?;
     // Git lists the values from the lowest to the highest priority.

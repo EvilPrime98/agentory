@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::capture;
+use super::{capture, capture_both};
 
 /// A worktree created for a session.
 #[derive(Debug, Clone)]
@@ -797,13 +797,19 @@ pub async fn fetch(root: &Path) -> Result<(), String> {
 /// Pull, then push (publishing the branch when it has no upstream yet).
 pub async fn sync(root: &Path, status: &Status) -> Result<(), String> {
     if status.has_upstream {
-        git(root, &["pull"]).await?;
-        git(root, &["push"]).await.map(|_| ())
+        sync_step(root, &["pull"]).await?;
+        sync_step(root, &["push"]).await
     } else {
-        git(root, &["push", "--set-upstream", "origin", "HEAD"])
-            .await
-            .map(|_| ())
+        sync_step(root, &["push", "--set-upstream", "origin", "HEAD"]).await
     }
+}
+
+/// One command of a sync. The error names it, since a sync runs more than one.
+async fn sync_step(root: &Path, args: &[&str]) -> Result<(), String> {
+    capture_both("git", args, root)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("$ git {}\n{e}", args.join(" ")))
 }
 
 /// One branch the switcher can offer.
@@ -1141,6 +1147,37 @@ u UU N... 1 2 3 4 a b c clash.rs\0\
         stash_pop(&root, 0).await.unwrap();
         assert!(stash_list(&root).await.unwrap().is_empty());
         discard_everything(&root, "").await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sync_error_names_the_command_and_the_conflict() {
+        let dir = std::env::temp_dir().join(format!("agentory-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q", "--bare", "origin.git"]).await;
+        sh(&dir, &["clone", "-q", "origin.git", "a"]).await;
+        let a = dir.join("a");
+        fs::write(a.join("f"), "base\n").unwrap();
+        sh(&a, &["add", "-A"]).await;
+        sh(&a, &["commit", "-qm", "base"]).await;
+        sh(&a, &["push", "-q", "-u", "origin", "HEAD"]).await;
+        sh(&dir, &["clone", "-q", "origin.git", "b"]).await;
+        let b = dir.join("b");
+
+        fs::write(a.join("f"), "theirs\n").unwrap();
+        sh(&a, &["commit", "-qam", "theirs"]).await;
+        sh(&a, &["push", "-q"]).await;
+        sh(&b, &["config", "pull.rebase", "false"]).await;
+        sh(&b, &["config", "user.name", "t"]).await;
+        sh(&b, &["config", "user.email", "t@t"]).await;
+        fs::write(b.join("f"), "mine\n").unwrap();
+        sh(&b, &["commit", "-qam", "mine"]).await;
+
+        let st = status(&b, "").await.unwrap();
+        let error = sync(&b, &st).await.unwrap_err();
+        assert!(error.starts_with("$ git pull\n"), "{error}");
+        assert!(error.contains("CONFLICT"), "{error}");
         let _ = fs::remove_dir_all(&dir);
     }
 
