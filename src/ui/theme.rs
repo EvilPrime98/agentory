@@ -253,7 +253,7 @@ pub fn text_faint() -> Rgba {
 }
 /// Dot of a session that has exited.
 pub fn status_exited() -> Rgba {
-    pick(rgb(0x4e626b), rgb(0x97abb3))
+    pick(rgb(0x53686f), rgb(0x6d828b))
 }
 /// Hover wash used on header/window buttons.
 pub fn hover() -> Rgba {
@@ -421,6 +421,9 @@ mod tests {
                 let r = contrast(accent(), bg);
                 assert!(r >= 3.0, "accent on {bg:?} in {m:?}: {r:.2}");
             }
+            // A dot is the only mark of an exited session besides its dimmer name.
+            let r = contrast(status_exited(), bg_sidebar());
+            assert!(r >= 3.0, "status_exited in {m:?}: {r:.2}");
             for fill in [accent(), accent_hover()] {
                 let r = contrast(on_accent(), fill);
                 assert!(r >= 4.5, "on_accent on {fill:?} in {m:?}: {r:.2}");

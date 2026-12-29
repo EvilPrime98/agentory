@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, Rgba, SharedString, StatefulInteractiveElement, Styled, Window,
-    deferred, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, Div, EventEmitter, InteractiveElement,
+    IntoElement, ParentElement, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Window, deferred, div, prelude::*, px,
 };
 
 use crate::backend::git;
@@ -24,6 +24,8 @@ use crate::ui::components::checkbox::checkbox;
 use crate::ui::components::context_menu::{MenuItem, context_menu};
 use crate::ui::components::dropdown::icon_dropdown;
 use crate::ui::components::fold::{Fold, ease_out_cubic, fold_chevron, rerender_after};
+use crate::ui::components::icon_button::{icon_button, icon_toggle};
+use crate::ui::components::popover::{ITEM_RADIUS, popover};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::components::tooltip::tooltip;
@@ -42,20 +44,70 @@ const ROW_H: f32 = 28.0;
 /// Height of the AGENTS / TERMINALS label above their rows.
 const SECTION_HEADER_H: f32 = 24.0;
 
-fn active_row<E: Styled>(row: E) -> E {
-    row.bg(theme::accent_wash())
-        .border_1()
-        .border_color(theme::accent_soft())
+/// Left edge of the rows nested under a project, so their icons sit under its avatar.
+const NEST_INDENT: f32 = 26.0;
+const COMMAND_INDENT: f32 = 12.0;
+
+/// A row of the list. The border is always there, so lighting a row up does not move its content.
+fn row(id: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+    let row = div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .h(px(ROW_H))
+        .px(px(5.0))
+        .rounded(px(6.0))
+        .border_1();
+    if active {
+        row.bg(theme::accent_wash())
+            .border_color(theme::accent_soft())
+    } else {
+        row.border_color(gpui::transparent_black())
+            .hover(|s| s.bg(theme::hover()))
+    }
 }
 
-fn row_highlight<E: Styled + InteractiveElement>(active: bool) -> impl FnOnce(E) -> E {
-    move |row| {
-        if active {
-            active_row(row)
-        } else {
-            row.hover(|s| s.bg(theme::hover()))
-        }
-    }
+fn row_label(text: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(px(12.5))
+        .text_color(theme::text())
+        .child(text.into())
+}
+
+fn row_icon(glyph: Icon) -> gpui::Svg {
+    icon(glyph, px(14.0)).text_color(theme::text_muted())
+}
+
+fn small_icon(glyph: Icon) -> gpui::Svg {
+    icon(glyph, px(12.0)).text_color(theme::text_muted())
+}
+
+fn group_label<E: Styled>(el: E) -> E {
+    el.text_size(px(11.0))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme::text_muted())
+}
+
+/// Full-strength text: accent on its own tint falls below 4.5:1.
+fn count_badge(n: usize) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.0))
+        .rounded_full()
+        .bg(theme::accent_soft())
+        .text_size(px(11.0))
+        .text_color(theme::text())
+        .child(n.to_string())
+}
+
+fn state_mark(id: String, glyph: Icon, color: Rgba, hint: String) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex_none()
+        .tooltip(tooltip(hint))
+        .child(icon(glyph, px(12.0)).text_color(color))
 }
 
 fn avatar(project_id: &str, name: &str) -> gpui::Div {
@@ -87,12 +139,9 @@ fn section_header(label: String) -> gpui::Div {
         .h(px(SECTION_HEADER_H))
         .flex()
         .items_end()
-        .ml(px(26.0))
         .px(px(6.0))
         .pb(px(2.0))
-        .text_size(px(10.5))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme::text_muted())
+        .map(group_label)
         .child(label)
 }
 
@@ -117,7 +166,7 @@ impl Render for DragGhost {
             .bg(theme::bg_modal())
             .shadow(theme::shadow_float())
             .opacity(0.9)
-            .child(icon(Icon::Folder, px(16.0)).text_color(theme::text_muted()))
+            .child(row_icon(Icon::Folder))
             .child(
                 div()
                     .text_size(px(13.0))
@@ -142,6 +191,24 @@ const PAGES: [(&str, &str); 11] = [
     ("office", "sidebar.office"),
     ("commands", "sidebar.commands_extra"),
 ];
+
+/// Icon and target of an extra's row. `None` for the commands, which open in place.
+fn page_target(page: &str, project_id: &str) -> Option<(Icon, Route)> {
+    let id = project_id.to_string();
+    Some(match page {
+        "skills" => (Icon::Puzzle, Route::Skills(id)),
+        "claude-settings" => (Icon::Gear, Route::ClaudeSettings),
+        "docs" => (Icon::File, Route::Docs(id)),
+        "git" => (Icon::Branch, Route::Git(id)),
+        "github" => (Icon::Github, Route::Github(id)),
+        "accounts" => (Icon::User, Route::Accounts(id)),
+        "history" => (Icon::History, Route::SessionHistory(id)),
+        "workflows" => (Icon::Workflow, Route::Workflows(id)),
+        "graphify" => (Icon::Graph, Route::Graphify(id)),
+        "office" => (Icon::Building, Route::Office(id)),
+        _ => return None,
+    })
+}
 
 fn page_applies(page: &str, is_global: bool) -> bool {
     match page {
@@ -218,6 +285,16 @@ pub fn status_color(status: SessionStatus) -> Rgba {
         SessionStatus::Idle => theme::success(),
         SessionStatus::Exited => theme::status_exited(),
     }
+}
+
+pub fn status_label(status: SessionStatus) -> String {
+    t(match status {
+        SessionStatus::Starting => "office.status.starting",
+        SessionStatus::Working => "office.status.working",
+        SessionStatus::NeedsInput => "office.status.needs_input",
+        SessionStatus::Idle => "office.status.idle",
+        SessionStatus::Exited => "office.status.exited",
+    })
 }
 
 pub fn status_dot(status: SessionStatus) -> impl IntoElement {
@@ -605,7 +682,7 @@ impl Sidebar {
                 MenuItem {
                     id: "project-menu-focus".into(),
                     disabled: false,
-                    icon: Some(Icon::Eye),
+                    icon: Some(Icon::Focus),
                     label: t(
                         if self.stores.projects.read(cx).focused() == Some(id.as_str()) {
                             "sidebar.unfocus"
@@ -689,16 +766,11 @@ impl Sidebar {
             .top(px(38.0))
             .left((theme::sidebar_width() - px(PAGES_MENU_W)) / 2.0)
             .w(px(PAGES_MENU_W))
-            .p(px(8.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme::border_subtle())
-            .bg(theme::bg_modal())
-            .shadow(theme::shadow_float())
-            .text_color(theme::text())
+            .map(popover)
+            .p(px(8.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pages_menu(cx)))
             .child(
                 div()
@@ -752,10 +824,11 @@ impl Sidebar {
                 .gap(px(8.0))
                 .h(px(28.0))
                 .px(px(8.0))
-                .rounded(px(5.0))
+                .rounded(px(ITEM_RADIUS))
                 .text_size(px(12.5))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
+                .active(|s| s.bg(theme::pressed()))
         };
 
         let mut popup = div()
@@ -763,17 +836,11 @@ impl Sidebar {
             .occlude()
             .absolute()
             .top(px(26.0))
-            .right_0()
+            .right(px(-8.0))
             .w(px(220.0))
-            .p(px(4.0))
             .flex()
             .flex_col()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme::border_subtle())
-            .bg(theme::bg_modal())
-            .shadow(theme::shadow_float())
-            .text_color(theme::text())
+            .map(popover)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_shell_menu(cx)));
 
         if menu.shells.is_empty() {
@@ -795,7 +862,7 @@ impl Sidebar {
                         this.show_project(&project_id, cx);
                         sessions::begin_shell(&project_id, Some(shell_id), ShellDir::Project, cx);
                     }))
-                    .child(icon(Icon::Terminal, px(14.0)).text_color(theme::text_muted()))
+                    .child(row_icon(Icon::Terminal))
                     .child(div().flex_1().truncate().child(shell.label))
                     .when(default_id == Some(shell.id), |s| {
                         s.child(
@@ -832,7 +899,7 @@ impl Sidebar {
                                 cx,
                             );
                         }))
-                        .child(icon(Icon::Branch, px(14.0)).text_color(theme::text_muted()))
+                        .child(row_icon(Icon::Branch))
                         .child(div().flex_1().truncate().child(name)),
                 );
             }
@@ -881,21 +948,92 @@ impl Sidebar {
             stores.sessions.update(cx, |s, cx| s.close_project(&id, cx));
             stores.projects.update(cx, |p, cx| p.remove(&id, cx));
         };
-        if running == 0 {
-            // Entity updates need an `App`; `Context` derefs to it.
-            remove(cx);
-            return;
+        let mut body = t("sidebar.remove_project.keeps_files");
+        if running > 0 {
+            body = format!("{} {body}", t_n("sidebar.remove_project.body", running));
         }
-        let options = ConfirmOptions::new(
-            t("sidebar.remove_project.title"),
-            t_n("sidebar.remove_project.body", running),
-        )
-        .labels(t("common.remove"), t("common.cancel"));
+        let options = ConfirmOptions::new(t("sidebar.remove_project.title"), body)
+            .labels(t("common.remove"), t("common.cancel"));
         confirm::ask(cx, options, move |answer, _, cx| {
             if answer == Some(true) {
                 remove(cx);
             }
         });
+    }
+
+    fn delete_command(
+        &mut self,
+        project_id: String,
+        command_id: String,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let projects = self.stores.projects.clone();
+        let options = ConfirmOptions::new(
+            t("commands.delete"),
+            t_args("commands.delete.body", &[("name", name)]),
+        )
+        .labels(t("common.delete"), t("common.cancel"));
+        confirm::ask(cx, options, move |answer, _, cx| {
+            if answer == Some(true) {
+                projects.update(cx, |p, cx| p.delete_command(&project_id, &command_id, cx));
+            }
+        });
+    }
+
+    fn session_row(
+        &self,
+        id: &str,
+        name: String,
+        status: Option<SessionStatus>,
+        worktree: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.route == Route::Sessions
+            && self.stores.sessions.read(cx).active.as_deref() == Some(id);
+        let pick_id = id.to_string();
+        let hint = match status {
+            Some(status) => format!("{name} · {}", status_label(status)),
+            None => name.clone(),
+        };
+        let mark = match status {
+            Some(status) => status_dot(status).into_any_element(),
+            None => row_icon(Icon::Terminal).into_any_element(),
+        };
+        row(format!("session-row-{id}"), active).child(
+            div()
+                .id(SharedString::from(format!("session-{id}")))
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.0))
+                .h_full()
+                .cursor_pointer()
+                .tooltip(tooltip(hint))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.stores
+                        .sessions
+                        .update(cx, |s, cx| s.select(&pick_id, cx));
+                    cx.emit(Navigate(Route::Sessions));
+                }))
+                .child(mark)
+                .child(
+                    row_label(name).when(status == Some(SessionStatus::Exited), |s| {
+                        s.text_color(theme::text_muted())
+                    }),
+                )
+                .when(worktree, |s| s.child(small_icon(Icon::Branch))),
+        )
+    }
+
+    fn close_button(id: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        icon_button(
+            SharedString::from(format!("close-session-{id}")),
+            small_icon(Icon::Close),
+        )
+        .tooltip(tooltip(t("common.close")))
+        .on_click(cx.listener(move |_, _, _, cx| sessions::request_close(&id, cx)))
     }
 
     fn commands_section(&self, project: &Project, cx: &mut Context<Self>) -> (AnyElement, f32) {
@@ -916,41 +1054,8 @@ impl Sidebar {
         let body_h = ROW_H * (detected.len() + custom.len()) as f32;
         let height = ROW_H + if show_body { body_h } else { 0.0 };
 
-        let row = |id: String| {
-            div()
-                .id(gpui::SharedString::from(id))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .h(px(ROW_H))
-                .ml(px(38.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-        };
-        let tool = |id: String, glyph: Icon| {
-            div()
-                .id(gpui::SharedString::from(id))
-                .flex_none()
-                .size(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .child(icon(glyph, px(12.0)).text_color(theme::text_muted()))
-        };
-        let label = |text: String| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(theme::text())
-                .child(text)
-        };
+        let command_row = |id: String| row(id, false).gap(px(8.0)).cursor_pointer();
+        let tool = |id: String, glyph: Icon| icon_button(SharedString::from(id), small_icon(glyph));
 
         let toggle_id = pid.clone();
         let add_id = pid.clone();
@@ -965,16 +1070,8 @@ impl Sidebar {
                 }))
         });
         let shell_picker = open.then(|| self.default_shell_picker(project, cx));
-        let chevron = fold_chevron(11.0, format!("commands-chevron-{pid}"), fold, open);
-        let header = div()
-            .id(gpui::SharedString::from(format!("commands-header-{pid}")))
-            .flex()
-            .items_center()
-            .h(px(ROW_H))
-            .ml(px(26.0))
-            .px(px(6.0))
-            .rounded(px(6.0))
-            .hover(|s| s.bg(theme::hover()))
+        let chevron = fold_chevron(12.0, format!("commands-chevron-{pid}"), fold, open);
+        let header = row(format!("commands-header-{pid}"), false)
             .child(
                 div()
                     .id(gpui::SharedString::from(format!("commands-toggle-{pid}")))
@@ -984,9 +1081,7 @@ impl Sidebar {
                     .gap(px(6.0))
                     .h_full()
                     .cursor_pointer()
-                    .text_size(px(10.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme::text_muted())
+                    .map(group_label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_commands(&toggle_id, cx);
                     }))
@@ -1006,21 +1101,22 @@ impl Sidebar {
                     })),
             );
 
-        let mut body = div().flex().flex_col();
+        let mut body = div().flex().flex_col().pl(px(COMMAND_INDENT));
         if show_body {
             for (ix, d) in detected.into_iter().enumerate() {
                 let (run_pid, del_pid, line) = (pid.clone(), pid.clone(), d.command);
                 let del_label = d.label.clone();
                 body = body.child(
-                    row(format!("command-detected-{pid}-{ix}"))
+                    command_row(format!("command-detected-{pid}-{ix}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.show_project(&run_pid, cx);
                             sessions::begin_command(&run_pid, &line, None, cx);
                         }))
-                        .child(icon(Icon::Play, px(12.0)).text_color(theme::text_muted()))
-                        .child(label(d.label))
+                        .child(row_icon(Icon::Play))
+                        .child(row_label(d.label).flex_1())
                         .child(
-                            tool(format!("command-detected-delete-{pid}-{ix}"), Icon::Trash)
+                            tool(format!("command-detected-delete-{pid}-{ix}"), Icon::EyeOff)
+                                .tooltip(tooltip(t("commands.hide")))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.stores.projects.update(cx, |p, cx| {
@@ -1036,27 +1132,39 @@ impl Sidebar {
                 let (del_id, cid) = (c.id.clone(), c.id.clone());
                 let edited = c.clone();
                 body = body.child(
-                    row(format!("command-custom-{pid}-{cid}"))
+                    command_row(format!("command-custom-{pid}-{cid}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.show_project(&run_pid, cx);
                             sessions::begin_command(&run_pid, &line, shell.as_deref(), cx);
                         }))
-                        .child(icon(Icon::Play, px(12.0)).text_color(theme::accent()))
-                        .child(label(c.name))
-                        .child(tool(format!("command-edit-{cid}"), Icon::Pencil).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                command_editor::open(&edit_pid, Some(&edited), cx);
-                            }),
-                        ))
-                        .child(tool(format!("command-delete-{cid}"), Icon::Trash).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.delete_command(&del_pid, &del_id, cx));
-                            }),
-                        )),
+                        .child(icon(Icon::Play, px(14.0)).text_color(theme::accent()))
+                        .child(row_label(c.name.clone()).flex_1())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .child(
+                                    tool(format!("command-edit-{cid}"), Icon::Pencil)
+                                        .tooltip(tooltip(t("commands.edit")))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.stop_propagation();
+                                            command_editor::open(&edit_pid, Some(&edited), cx);
+                                        })),
+                                )
+                                .child(
+                                    tool(format!("command-delete-{cid}"), Icon::Trash)
+                                        .tooltip(tooltip(t("commands.delete")))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_command(
+                                                del_pid.clone(),
+                                                del_id.clone(),
+                                                &c.name,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        ),
                 );
             }
         }
@@ -1120,7 +1228,6 @@ impl Sidebar {
             .shell_menu
             .as_ref()
             .is_some_and(|m| m.project_id == project.id);
-        let active = self.stores.sessions.read(cx).active.clone();
 
         let (toggle_id, select_id, new_id, menu_id, remove_id) = (
             project.id.clone(),
@@ -1130,28 +1237,7 @@ impl Sidebar {
             project.id.clone(),
         );
 
-        let skills_active = self.route == Route::Skills(project.id.clone());
-        let docs_active =
-            matches!(&self.route, Route::Docs(id) | Route::DocPreview(id, _) if *id == project.id);
-        let git_active = self.route == Route::Git(project.id.clone());
         let git_count = self.stores.git.read(cx).count(&project.id);
-        let github_active = self.route == Route::Github(project.id.clone());
-        let github_id = project.id.clone();
-        let accounts_active = self.route == Route::Accounts(project.id.clone());
-        let accounts_id = project.id.clone();
-        let history_active = self.route == Route::SessionHistory(project.id.clone());
-        let on_sessions = self.route == Route::Sessions;
-        let skills_id = project.id.clone();
-        let docs_id = project.id.clone();
-        let git_id = project.id.clone();
-        let history_id = project.id.clone();
-        let workflows_active = self.route == Route::Workflows(project.id.clone());
-        let workflows_id = project.id.clone();
-        let graphify_active = self.route == Route::Graphify(project.id.clone());
-        let graphify_id = project.id.clone();
-        let office_active = self.route == Route::Office(project.id.clone());
-        let office_id = project.id.clone();
-        let claude_settings_active = self.route == Route::ClaudeSettings;
 
         let is_global = project.is_global();
         let display_name = if is_global {
@@ -1169,10 +1255,12 @@ impl Sidebar {
             .clone();
         let shown =
             |id: &str| !compact && page_applies(id, is_global) && !hidden.iter().any(|h| h == id);
-        let page_rows = PAGES
+        let pages: Vec<_> = PAGES
             .iter()
-            .filter(|(id, _)| *id != "commands" && shown(id))
-            .count() as f32;
+            .filter(|(id, _)| shown(id))
+            .filter_map(|(id, label)| Some((*id, *label, page_target(id, &project.id)?)))
+            .collect();
+        let page_rows = pages.len() as f32;
         let has_extras = page_rows > 0.0 || shown("commands");
         let extras_open = !project.extras_collapsed;
         let extras_fold = self.extras_folds.get(&project.id).copied();
@@ -1215,285 +1303,246 @@ impl Sidebar {
             .filter(|(t, _)| *t == project.id)
             .map(|(_, after)| *after);
 
+        let focused = self.stores.projects.read(cx).focused() == Some(project.id.as_str());
+        let isolated = !is_global && self.is_isolated(project);
         let context_open = self
             .project_menu
             .as_ref()
             .is_some_and(|m| m.project_id == project.id);
-        let header = div()
-            .id(gpui::SharedString::from(format!("header-{}", project.id)))
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(32.0))
-            .px(px(6.0))
-            .rounded(px(6.0))
-            .hover(|s| s.bg(theme::hover()))
-            .when(selected || context_open, |s| s.bg(theme::hover()))
-            .when(!is_global, |s| {
-                let menu_project = project.clone();
-                s.on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                        this.open_project_menu(&menu_project, e.position, window, cx);
-                    }),
+        let header =
+            div()
+                .id(gpui::SharedString::from(format!("header-{}", project.id)))
+                .relative()
+                .flex()
+                .items_center()
+                .h(px(32.0))
+                .pl(px(2.0))
+                .pr(px(6.0))
+                .rounded(px(6.0))
+                .hover(|s| s.bg(theme::hover()))
+                .when(selected || context_open, |s| s.bg(theme::hover()))
+                .when(!is_global, |s| {
+                    let menu_project = project.clone();
+                    s.on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                            this.open_project_menu(&menu_project, e.position, window, cx);
+                        }),
+                    )
+                })
+                .when_some(
+                    self.project_menu
+                        .as_ref()
+                        .filter(|m| m.project_id == project.id),
+                    |s, m| s.child(self.project_menu_popup(m, cx)),
                 )
-            })
-            .when_some(
-                self.project_menu
-                    .as_ref()
-                    .filter(|m| m.project_id == project.id),
-                |s, m| s.child(self.project_menu_popup(m, cx)),
-            )
-            .on_drag(
-                DraggedProject {
-                    id: drag_id,
-                    name: drag_name,
-                },
-                |d, _, _, cx| cx.new(|_| DragGhost(d.name.clone())),
-            )
-            .on_drag_move(cx.listener(
-                move |this, ev: &gpui::DragMoveEvent<DraggedProject>, _, cx| {
-                    let dragging_self = ev.drag(cx).id == move_id;
-                    let inside = ev.bounds.contains(&ev.event.position);
-                    let next = (inside && !dragging_self)
-                        .then(|| (move_id.clone(), ev.event.position.y > ev.bounds.center().y));
-                    if next.is_some() {
-                        if this.drop_hint != next {
-                            this.drop_hint = next;
+                .on_drag(
+                    DraggedProject {
+                        id: drag_id,
+                        name: drag_name,
+                    },
+                    |d, _, _, cx| cx.new(|_| DragGhost(d.name.clone())),
+                )
+                .on_drag_move(cx.listener(
+                    move |this, ev: &gpui::DragMoveEvent<DraggedProject>, _, cx| {
+                        let dragging_self = ev.drag(cx).id == move_id;
+                        let inside = ev.bounds.contains(&ev.event.position);
+                        let next = (inside && !dragging_self)
+                            .then(|| (move_id.clone(), ev.event.position.y > ev.bounds.center().y));
+                        if next.is_some() {
+                            if this.drop_hint != next {
+                                this.drop_hint = next;
+                                cx.notify();
+                            }
+                        } else if this.drop_hint.as_ref().is_some_and(|(t, _)| *t == move_id) {
+                            this.drop_hint = None;
                             cx.notify();
                         }
-                    } else if this.drop_hint.as_ref().is_some_and(|(t, _)| *t == move_id) {
-                        this.drop_hint = None;
-                        cx.notify();
-                    }
-                },
-            ))
-            .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
-                if let Some((target, after)) = this.drop_hint.take()
-                    && target == drop_id
-                {
-                    this.stores
-                        .projects
-                        .update(cx, |p, cx| p.move_project(&dragged.id, &target, after, cx));
-                }
-                cx.notify();
-            }))
-            .when_some(hint, |s, after| {
-                s.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.0))
-                        .rounded(px(1.0))
-                        .bg(theme::accent())
-                        .when(after, |l| l.bottom(px(-1.0)))
-                        .when(!after, |l| l.top(px(-1.0))),
-                )
-            })
-            .child(
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "chevron-{}",
-                        project.id.clone()
-                    )))
-                    .flex_none()
-                    .size(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_fold(&toggle_id, cx);
-                    }))
-                    .child(chevron),
-            )
-            .when(
-                self.stores.projects.read(cx).focused() == Some(project.id.as_str()),
-                |s| {
-                    s.child(
-                        icon(Icon::Eye, px(12.0))
-                            .mr(px(4.0))
-                            .text_color(theme::accent()),
-                    )
-                },
-            )
-            .when(!is_global && self.is_isolated(project), |s| {
-                s.child(
-                    icon(Icon::Lock, px(12.0))
-                        .mr(px(4.0))
-                        .text_color(theme::text_muted()),
-                )
-            })
-            .child(
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "project-{}",
-                        project.id.clone()
-                    )))
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(8.0))
-                    .h_full()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    },
+                ))
+                .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
+                    if let Some((target, after)) = this.drop_hint.take()
+                        && target == drop_id
+                    {
                         this.stores
                             .projects
-                            .update(cx, |p, cx| p.select(&select_id, cx));
-                        cx.emit(Navigate(Route::Sessions));
-                        let _ = window;
-                    }))
-                    .child(if is_global {
+                            .update(cx, |p, cx| p.move_project(&dragged.id, &target, after, cx));
+                    }
+                    cx.notify();
+                }))
+                .when_some(hint, |s, after| {
+                    s.child(
                         div()
-                            .flex_none()
-                            .size(px(20.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(Icon::Globe, px(16.0)).text_color(theme::text_muted()))
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(theme::accent())
+                            .when(after, |l| l.bottom(px(-1.0)))
+                            .when(!after, |l| l.top(px(-1.0))),
+                    )
+                })
+                .child(
+                    icon_button(
+                        SharedString::from(format!("chevron-{}", project.id)),
+                        chevron,
+                    )
+                    .tooltip(tooltip(t(if show_list {
+                        "sidebar.collapse"
                     } else {
-                        avatar(&project.id, &display_name)
-                    })
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.0))
-                            .text_color(theme::text())
-                            .child(display_name),
-                    )
-                    .when(agent_count > 0 && !show_list, |s| {
-                        s.child(
-                            div()
-                                .flex_none()
-                                .px(px(6.0))
-                                .rounded(px(8.0))
-                                .bg(theme::accent_soft())
-                                .text_size(px(10.5))
-                                .text_color(theme::accent())
-                                .child(agent_count.to_string()),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .child(
-                        div()
-                            .id(gpui::SharedString::from(format!(
-                                "new-session-{}",
-                                project.id.clone()
-                            )))
-                            .flex_none()
-                            .size(px(24.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&new_id, cx));
-                                cx.emit(Navigate(Route::Sessions));
-                                // Alt-click: this session only, the other way round from the
-                                // project's remembered choice.
-                                let remembered = this
-                                    .stores
-                                    .projects
-                                    .read(cx)
-                                    .get(&new_id)
-                                    .and_then(|p| p.use_worktree);
-                                match remembered {
-                                    Some(worktree) if event.modifiers().alt => {
-                                        sessions::begin_new_with(&new_id, !worktree, cx)
-                                    }
-                                    _ => sessions::begin_new(&new_id, cx),
-                                }
-                            }))
-                            .child(icon(Icon::Plus, px(15.0)).text_color(theme::text())),
-                    )
-                    .child(
-                        div()
-                            .id(gpui::SharedString::from(format!(
-                                "new-terminal-{}",
-                                project.id.clone()
-                            )))
-                            .flex_none()
-                            .w(px(16.0))
-                            .h(px(24.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_shell_menu(&menu_id, cx)
-                            }))
-                            .child(
-                                icon(Icon::ChevronDown, px(12.0)).text_color(theme::text_muted()),
-                            ),
-                    )
-                    .children(
-                        self.shell_menu
-                            .as_ref()
-                            .filter(|_| menu_open)
-                            .map(|m| self.shell_menu_popup(m, cx)),
-                    ),
-            )
-            .when(!is_global, |s| {
-                s.child(
+                        "sidebar.expand"
+                    })))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_fold(&toggle_id, cx);
+                    })),
+                )
+                .child(
                     div()
                         .id(gpui::SharedString::from(format!(
-                            "remove-project-{}",
+                            "project-{}",
                             project.id.clone()
                         )))
-                        .flex_none()
-                        .size(px(24.0))
                         .flex()
+                        .flex_1()
+                        .min_w_0()
                         .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
+                        .gap(px(8.0))
+                        .h_full()
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.stores
+                                .projects
+                                .update(cx, |p, cx| p.select(&select_id, cx));
+                            cx.emit(Navigate(Route::Sessions));
+                        }))
+                        .child(if is_global {
+                            div()
+                                .flex_none()
+                                .size(px(20.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(row_icon(Icon::Globe))
+                        } else {
+                            avatar(&project.id, &display_name)
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("project-name-{}", project.id)))
+                                .when(!context_open, |s| s.tooltip(tooltip(display_name.clone())))
+                                .truncate()
+                                .text_size(px(13.0))
+                                .text_color(theme::text())
+                                .child(display_name),
+                        )
+                        .when(isolated || focused, |s| {
+                            s.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .gap(px(4.0))
+                                    .when(isolated, |s| {
+                                        s.child(state_mark(
+                                            format!("isolated-{}", project.id),
+                                            Icon::Lock,
+                                            theme::text_muted(),
+                                            t("sidebar.isolated"),
+                                        ))
+                                    })
+                                    .when(focused, |s| {
+                                        s.child(state_mark(
+                                            format!("focused-{}", project.id),
+                                            Icon::Focus,
+                                            theme::accent(),
+                                            t("sidebar.focused"),
+                                        ))
+                                    }),
+                            )
+                        })
+                        .when(agent_count > 0 && !show_list, |s| {
+                            s.child(count_badge(agent_count))
+                        }),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .child(
+                            icon_button(
+                                SharedString::from(format!("new-session-{}", project.id)),
+                                icon(Icon::Plus, px(12.0)).text_color(theme::text()),
+                            )
+                            .tooltip(tooltip(t("sessions.new")))
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, _, cx| {
+                                    this.stores
+                                        .projects
+                                        .update(cx, |p, cx| p.select(&new_id, cx));
+                                    cx.emit(Navigate(Route::Sessions));
+                                    // Alt-click: this session only, the other way round from the
+                                    // project's remembered choice.
+                                    let remembered = this
+                                        .stores
+                                        .projects
+                                        .read(cx)
+                                        .get(&new_id)
+                                        .and_then(|p| p.use_worktree);
+                                    match remembered {
+                                        Some(worktree) if event.modifiers().alt => {
+                                            sessions::begin_new_with(&new_id, !worktree, cx)
+                                        }
+                                        _ => sessions::begin_new(&new_id, cx),
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_button(
+                                SharedString::from(format!("new-terminal-{}", project.id)),
+                                small_icon(Icon::ChevronDown),
+                            )
+                            .when(!menu_open, |s| {
+                                s.tooltip(tooltip(t("sidebar.new_terminal")))
+                            })
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.toggle_shell_menu(&menu_id, cx),
+                            )),
+                        )
+                        .children(
+                            self.shell_menu
+                                .as_ref()
+                                .filter(|_| menu_open)
+                                .map(|m| self.shell_menu_popup(m, cx)),
+                        ),
+                )
+                .when(!is_global, |s| {
+                    s.child(
+                        icon_button(
+                            SharedString::from(format!("remove-project-{}", project.id)),
+                            small_icon(Icon::Trash),
+                        )
+                        .tooltip(tooltip(t("sidebar.remove_project.title")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_project(remove_id.clone(), cx)
-                        }))
-                        .child(icon(Icon::Trash, px(14.0)).text_color(theme::text_muted())),
-                )
-            });
+                        })),
+                    )
+                });
 
         let extras_header = has_extras.then(|| {
             let toggle_id = project.id.clone();
             let chevron = fold_chevron(
-                11.0,
+                12.0,
                 format!("extras-chevron-{}", project.id),
                 extras_fold,
                 extras_open,
             );
-            div()
-                .id(gpui::SharedString::from(format!(
-                    "extras-toggle-{}",
-                    project.id
-                )))
-                .flex()
-                .items_center()
+            row(format!("extras-toggle-{}", project.id), false)
                 .gap(px(6.0))
-                .h(px(ROW_H))
-                .ml(px(26.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .text_size(px(10.5))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::text_muted())
+                .map(group_label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_extras(&toggle_id, cx);
                 }))
@@ -1505,298 +1554,26 @@ impl Sidebar {
             let column = div()
                 .flex()
                 .flex_col()
-                .when(shown("skills"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("skills-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(skills_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&skills_id, cx));
-                                cx.emit(Navigate(Route::Skills(skills_id.clone())));
-                            }))
-                            .child(icon(Icon::Puzzle, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.skills")),
-                            ),
-                    )
-                })
-                .when(shown("claude-settings"), |s| {
-                    s.child(
-                        div()
-                            .id("claude-settings")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(claude_settings_active))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(Navigate(Route::ClaudeSettings));
-                            }))
-                            .child(icon(Icon::Gear, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.claude_settings")),
-                            ),
-                    )
-                })
-                .when(shown("docs"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("docs-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(docs_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&docs_id, cx));
-                                cx.emit(Navigate(Route::Docs(docs_id.clone())));
-                            }))
-                            .child(icon(Icon::File, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.docs")),
-                            ),
-                    )
-                })
-                .when(shown("git"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("git-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(git_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&git_id, cx));
-                                cx.emit(Navigate(Route::Git(git_id.clone())));
-                            }))
-                            .child(icon(Icon::Branch, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.git")),
-                            )
-                            .when(git_count > 0, |s| {
-                                s.child(
-                                    div()
-                                        .px(px(6.0))
-                                        .rounded(px(8.0))
-                                        .bg(theme::accent_soft())
-                                        .text_size(px(10.5))
-                                        .text_color(theme::accent())
-                                        .child(git_count.to_string()),
-                                )
-                            }),
-                    )
-                })
-                .when(shown("github"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("github-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(github_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&github_id, cx));
-                                cx.emit(Navigate(Route::Github(github_id.clone())));
-                            }))
-                            .child(icon(Icon::Github, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.github")),
-                            ),
-                    )
-                })
-                .when(shown("accounts"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("accounts-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(accounts_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&accounts_id, cx));
-                                cx.emit(Navigate(Route::Accounts(accounts_id.clone())));
-                            }))
-                            .child(icon(Icon::User, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.accounts")),
-                            ),
-                    )
-                })
-                .when(shown("history"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("history-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(history_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&history_id, cx));
-                                cx.emit(Navigate(Route::SessionHistory(history_id.clone())));
-                            }))
-                            .child(icon(Icon::History, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.history")),
-                            ),
-                    )
-                })
-                .when(shown("workflows"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!(
-                                "workflows-{}",
-                                project.id
-                            )))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(workflows_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&workflows_id, cx));
-                                cx.emit(Navigate(Route::Workflows(workflows_id.clone())));
-                            }))
-                            .child(icon(Icon::Play, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.workflows")),
-                            ),
-                    )
-                })
-                .when(shown("graphify"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("graphify-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(graphify_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&graphify_id, cx));
-                                cx.emit(Navigate(Route::Graphify(graphify_id.clone())));
-                            }))
-                            .child(icon(Icon::Globe, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.graphify")),
-                            ),
-                    )
-                })
-                .when(shown("office"), |s| {
-                    s.child(
-                        div()
-                            .id(gpui::SharedString::from(format!("office-{}", project.id)))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(ROW_H))
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .map(row_highlight(office_active))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .projects
-                                    .update(cx, |p, cx| p.select(&office_id, cx));
-                                cx.emit(Navigate(Route::Office(office_id.clone())));
-                            }))
-                            .child(icon(Icon::Rows, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(t("sidebar.office")),
-                            ),
-                    )
-                })
+                .children(pages.into_iter().map(|(id, label, (glyph, route))| {
+                    let active = self.route == route
+                        || (id == "docs"
+                            && matches!(&self.route, Route::DocPreview(p, _) if *p == project.id));
+                    let select_id = (route != Route::ClaudeSettings).then(|| project.id.clone());
+                    row(format!("{id}-{}", project.id), active)
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(id) = &select_id {
+                                this.stores.projects.update(cx, |p, cx| p.select(id, cx));
+                            }
+                            cx.emit(Navigate(route.clone()));
+                        }))
+                        .child(row_icon(glyph))
+                        .child(row_label(t(label)).flex_1())
+                        .when(id == "git" && git_count > 0, |s| {
+                            s.child(count_badge(git_count))
+                        })
+                }))
                 .children(commands.map(|(el, _)| el));
             match extras_anim {
                 Some(f) => div()
@@ -1819,133 +1596,23 @@ impl Sidebar {
             .flex()
             .flex_col()
             .flex_none()
+            // Compact mode hides the project rows, so there is nothing to nest under.
+            .when(!compact, |s| s.pl(px(NEST_INDENT)))
             .children(extras_header)
             .children(extras)
             .when(!compact && !sessions.is_empty(), |s| {
                 s.child(section_header(t("sidebar.agents")))
             })
             .children(sessions.into_iter().map(|(id, name, status, worktree)| {
-                let (pick_id, close_id) = (id.clone(), id.clone());
-                let is_active = on_sessions && active.as_deref() == Some(id.as_str());
-                div()
-                    .id(gpui::SharedString::from(format!("session-row-{id}")))
-                    .flex()
-                    .items_center()
-                    .h(px(ROW_H))
-                    .ml(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
-                    .map(row_highlight(is_active))
-                    .child(
-                        div()
-                            .id(gpui::SharedString::from(format!("session-{}", id.clone())))
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h_full()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .sessions
-                                    .update(cx, |s, cx| s.select(&pick_id, cx));
-                                cx.emit(Navigate(Route::Sessions));
-                            }))
-                            .child(status_dot(status))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .text_color(if status == SessionStatus::Exited {
-                                        theme::text_muted()
-                                    } else {
-                                        theme::text()
-                                    })
-                                    .child(name),
-                            )
-                            .when(worktree, |s| {
-                                s.child(
-                                    icon(Icon::Branch, px(12.0)).text_color(theme::text_muted()),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(gpui::SharedString::from(format!(
-                                "close-session-{}",
-                                id.clone()
-                            )))
-                            .flex_none()
-                            .size(px(20.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                sessions::request_close(&close_id, cx);
-                            }))
-                            .child(icon(Icon::Close, px(12.0)).text_color(theme::text_muted())),
-                    )
+                self.session_row(&id, name, Some(status), worktree, cx)
+                    .child(Self::close_button(id, cx))
             }))
             .when(!compact && !terminals.is_empty(), |s| {
                 s.child(section_header(t("sidebar.terminals")))
             })
             .children(terminals.into_iter().map(|(id, name)| {
-                let (pick_id, close_id) = (id.clone(), id.clone());
-                let is_active = on_sessions && active.as_deref() == Some(id.as_str());
-                div()
-                    .id(gpui::SharedString::from(format!("terminal-row-{id}")))
-                    .flex()
-                    .items_center()
-                    .h(px(ROW_H))
-                    .ml(px(26.0))
-                    .px(px(6.0))
-                    .rounded(px(6.0))
-                    .map(row_highlight(is_active))
-                    .child(
-                        div()
-                            .id(gpui::SharedString::from(format!("terminal-{id}")))
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h_full()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stores
-                                    .sessions
-                                    .update(cx, |s, cx| s.select(&pick_id, cx));
-                                cx.emit(Navigate(Route::Sessions));
-                            }))
-                            .child(icon(Icon::Terminal, px(13.0)).text_color(theme::text_muted()))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .text_color(theme::text())
-                                    .child(name),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(gpui::SharedString::from(format!("close-terminal-{id}")))
-                            .flex_none()
-                            .size(px(20.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                sessions::request_close(&close_id, cx);
-                            }))
-                            .child(icon(Icon::Close, px(12.0)).text_color(theme::text_muted())),
-                    )
+                self.session_row(&id, name, None, false, cx)
+                    .child(Self::close_button(id, cx))
             }));
 
         Some(
@@ -1987,8 +1654,6 @@ impl Sidebar {
             .modifying()
             .map(|s| (s.id.clone(), s.name.clone(), s.status))
             .collect();
-        let active = self.stores.sessions.read(cx).active.clone();
-        let on_sessions = self.route == Route::Sessions;
         let update = self
             .stores
             .selfbuild
@@ -2008,14 +1673,14 @@ impl Sidebar {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .h(px(30.0))
+                        .h(px(32.0))
                         .px(px(6.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(icon(Icon::Pencil, px(14.0)).text_color(theme::text_muted()))
+                                .child(row_icon(Icon::Pencil))
                                 .child(
                                     div()
                                         .text_size(px(11.0))
@@ -2025,117 +1690,57 @@ impl Sidebar {
                                 ),
                         )
                         .child(
-                            div()
-                                .id("new-modify-session")
-                                .flex_none()
-                                .size(px(24.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::hover()))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(Navigate(Route::Sessions));
-                                    sessions::begin_modify(cx);
-                                }))
-                                .child(icon(Icon::Plus, px(15.0)).text_color(theme::text())),
+                            icon_button(
+                                "new-modify-session",
+                                icon(Icon::Plus, px(12.0)).text_color(theme::text()),
+                            )
+                            .tooltip(tooltip(t("sessions.new")))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(Navigate(Route::Sessions));
+                                sessions::begin_modify(cx);
+                            })),
                         ),
                 )
-                .when_some(update, |s, tag| {
-                    s.child(
-                        div()
-                            .id("upstream-update-available")
-                            .ml(px(26.0))
-                            .px(px(6.0))
-                            .h(px(ROW_H))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .text_size(px(12.0))
-                            .text_color(theme::warning())
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Settings))))
-                            .child(t_args("selfbuild.upstream.available", &[("tag", &tag)])),
-                    )
-                })
-                .children(rows.into_iter().map(|(id, name, status)| {
-                    let (pick_id, close_id, review_id) = (id.clone(), id.clone(), id.clone());
-                    let is_active = on_sessions && active.as_deref() == Some(id.as_str());
+                .child(
                     div()
-                        .id(gpui::SharedString::from(format!("modify-row-{id}")))
                         .flex()
-                        .items_center()
-                        .h(px(ROW_H))
-                        .ml(px(26.0))
-                        .px(px(6.0))
-                        .rounded(px(6.0))
-                        .map(row_highlight(is_active))
-                        .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("modify-{id}")))
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap(px(8.0))
-                                .h_full()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.stores
-                                        .sessions
-                                        .update(cx, |s, cx| s.select(&pick_id, cx));
-                                    cx.emit(Navigate(Route::Sessions));
-                                }))
-                                .child(status_dot(status))
+                        .flex_col()
+                        .pl(px(NEST_INDENT))
+                        .when_some(update, |s, tag| {
+                            s.child(
+                                row("upstream-update-available", false)
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .text_color(theme::warning())
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| {
+                                            cx.emit(Navigate(Route::Settings))
+                                        }),
+                                    )
+                                    .child(t_args(
+                                        "selfbuild.upstream.available",
+                                        &[("tag", &tag)],
+                                    )),
+                            )
+                        })
+                        .children(rows.into_iter().map(|(id, name, status)| {
+                            let review_id = id.clone();
+                            self.session_row(&id, name, Some(status), false, cx)
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .text_color(if status == SessionStatus::Exited {
-                                            theme::text_muted()
-                                        } else {
-                                            theme::text()
-                                        })
-                                        .child(name),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("review-modify-{id}")))
-                                .flex_none()
-                                .size(px(20.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::hover()))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(Navigate(Route::Review(review_id.clone())));
-                                }))
-                                .child(
-                                    icon(Icon::Branch, px(13.0)).text_color(theme::text_muted()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("close-modify-{id}")))
-                                .flex_none()
-                                .size(px(20.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::hover()))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    sessions::request_close(&close_id, cx);
-                                }))
-                                .child(icon(Icon::Close, px(12.0)).text_color(theme::text_muted())),
-                        )
-                }))
+                                    icon_button(
+                                        SharedString::from(format!("review-modify-{id}")),
+                                        small_icon(Icon::Branch),
+                                    )
+                                    .tooltip(tooltip(t("sidebar.review")))
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            cx.emit(Navigate(Route::Review(review_id.clone())));
+                                        },
+                                    )),
+                                )
+                                .child(Self::close_button(id, cx))
+                        })),
+                )
                 .into_any_element(),
         )
     }
@@ -2216,55 +1821,44 @@ impl Render for Sidebar {
                             .gap(px(2.0))
                             .when(!self.compact, |s| {
                                 s.child(
-                                    div()
-                                        .id("pages-toggle")
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(26.0))
-                                        .rounded(px(6.0))
-                                        .cursor_pointer()
-                                        .when(self.pages_menu, |s| s.bg(theme::accent_soft()))
-                                        .hover(|s| s.bg(theme::hover()))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.toggle_pages_menu(cx)
-                                            }),
-                                        )
-                                        .child(icon(Icon::Eye, px(16.0)).text_color(theme::text())),
+                                    icon_toggle(
+                                        "pages-toggle",
+                                        self.pages_menu,
+                                        icon(Icon::Eye, px(16.0)).text_color(theme::text()),
+                                    )
+                                    .when(!self.pages_menu, |s| {
+                                        s.tooltip(tooltip(t("sidebar.pages.choose")))
+                                    })
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_pages_menu(cx)),
+                                    ),
                                 )
                             })
                             .child(
-                                div()
-                                    .id("compact-toggle")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(26.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .when(self.compact, |s| s.bg(theme::accent_soft()))
-                                    .hover(|s| s.bg(theme::hover()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_toggle(
+                                    "compact-toggle",
+                                    self.compact,
+                                    icon(Icon::Rows, px(16.0)).text_color(theme::text()),
+                                )
+                                .tooltip(tooltip(t(if self.compact {
+                                    "sidebar.compact.off"
+                                } else {
+                                    "sidebar.compact.on"
+                                })))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.compact = !this.compact;
                                         cx.notify();
-                                    }))
-                                    .child(icon(Icon::Rows, px(16.0)).text_color(theme::text())),
+                                    },
+                                )),
                             )
                             .child(
-                                div()
-                                    .id("add-project")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(26.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme::hover()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
-                                    .child(
-                                        icon(Icon::FolderPlus, px(16.0)).text_color(theme::text()),
-                                    ),
+                                icon_button(
+                                    "add-project",
+                                    icon(Icon::FolderPlus, px(16.0)).text_color(theme::text()),
+                                )
+                                .tooltip(tooltip(t("sidebar.add_project")))
+                                .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
                             ),
                     )
                     .children(pages_popup),
@@ -2277,14 +1871,14 @@ impl Render for Sidebar {
                         .items_center()
                         .gap(px(8.0))
                         .h(px(30.0))
-                        .mx(px(10.0))
+                        .mx(px(8.0))
                         .mb(px(8.0))
                         .px(px(10.0))
-                        .rounded(px(8.0))
+                        .rounded(px(6.0))
                         .border_1()
                         .border_color(theme::border_subtle())
                         .bg(theme::bg_panel())
-                        .child(icon(Icon::Search, px(13.0)).text_color(theme::text_faint()))
+                        .child(icon(Icon::Search, px(14.0)).text_color(theme::text_faint()))
                         .child(self.search.clone()),
                 )
             })
@@ -2303,7 +1897,7 @@ impl Render for Sidebar {
                         .when(empty, |s| {
                             s.child(
                                 div()
-                                    .px(px(8.0))
+                                    .px(px(6.0))
                                     .py(px(12.0))
                                     .text_size(px(12.5))
                                     .text_color(theme::text_muted())
@@ -2313,7 +1907,7 @@ impl Render for Sidebar {
                         .when(no_match, |s| {
                             s.child(
                                 div()
-                                    .px(px(8.0))
+                                    .px(px(6.0))
                                     .py(px(12.0))
                                     .text_size(px(12.5))
                                     .text_color(theme::text_muted())
@@ -2339,7 +1933,7 @@ impl Render for Sidebar {
                     .hover(|s| s.text_color(theme::text()))
                     .on_click(|_, _, cx| cx.open_url(REPO_URL))
                     .child(t("sidebar.made_with"))
-                    .child(icon(Icon::Heart, px(11.0)).text_color(gpui::rgb(0xe5484d)))
+                    .child(icon(Icon::Heart, px(12.0)).text_color(gpui::rgb(0xe5484d)))
                     .child(t("sidebar.made_by")),
             )
     }

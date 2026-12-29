@@ -209,18 +209,11 @@ pub(super) fn icon_button(
     glyph: Icon,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::hover()))
-        .on_click(on_click)
-        .child(icon(glyph, px(14.0)).text_color(theme::text_muted()))
+    crate::ui::components::icon_button::icon_button(
+        id,
+        icon(glyph, px(14.0)).text_color(theme::text_muted()),
+    )
+    .on_click(on_click)
 }
 
 /// Hairline between list rows: every row but the first gets a top border.

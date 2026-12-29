@@ -32,7 +32,7 @@ use crate::ui::components::button::{ButtonVariant, button};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::spinner::spinner;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
-use crate::ui::shell::sidebar::status_color;
+use crate::ui::shell::sidebar::{status_color, status_label};
 use crate::ui::{theme, toast};
 use claude_spm::parse_skill;
 
@@ -1469,16 +1469,6 @@ impl OfficePage {
         cx.emit(Navigate(Route::Sessions));
     }
 
-    fn status_label(status: SessionStatus) -> String {
-        t(match status {
-            SessionStatus::Starting => "office.status.starting",
-            SessionStatus::Working => "office.status.working",
-            SessionStatus::NeedsInput => "office.status.needs_input",
-            SessionStatus::Idle => "office.status.idle",
-            SessionStatus::Exited => "office.status.exited",
-        })
-    }
-
     fn tool_of(&self, seat: &Seat) -> Option<String> {
         let tool = self.workers.get(&seat.id)?.feed.current_tool()?;
         (seat.status == SessionStatus::Working).then(|| tool.to_string())
@@ -1671,7 +1661,7 @@ impl OfficePage {
             let drop_id = seat.id.clone();
             let tool = self
                 .tool_of(seat)
-                .unwrap_or_else(|| Self::status_label(seat.status));
+                .unwrap_or_else(|| status_label(seat.status));
             let (x, y) = self.desk_pos(&seat.id, now);
             let pct = self.ctx_fx.get(&seat.id).map_or(0.0, |t| t.value(now));
             desks.push(Placed {
@@ -1892,7 +1882,7 @@ impl OfficePage {
                             .flex_none()
                             .text_size(px(11.5))
                             .text_color(theme::text_muted())
-                            .child(Self::status_label(seat.status)),
+                            .child(status_label(seat.status)),
                     ),
             )
             .when(seat.status == SessionStatus::NeedsInput, |d| {
