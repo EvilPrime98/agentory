@@ -5,6 +5,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
 
+use crate::ui::components::icon_button::icon_button;
+use crate::ui::components::popover::{ITEM_RADIUS, popover};
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -73,22 +75,16 @@ pub fn icon_dropdown(
     let hint: SharedString = hint.into();
 
     let toggle = on_toggle.clone();
-    let trigger = div()
-        .id(ElementId::from(id.clone()))
-        .size(px(20.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::hover()))
-        .on_click(move |_, window, cx| toggle(!open, window, cx))
-        .when(!open, |s| s.tooltip(tooltip(hint)))
-        .child(icon(glyph, px(12.0)).text_color(theme::text_muted()));
+    let trigger = icon_button(
+        ElementId::from(id.clone()),
+        icon(glyph, px(12.0)).text_color(theme::text_muted()),
+    )
+    .on_click(move |_, window, cx| toggle(!open, window, cx))
+    .when(!open, |s| s.tooltip(tooltip(hint)));
 
     let popup = open.then(|| {
         let list = popup_list(&id, labels, selected, on_toggle, Rc::new(on_select))
-            .top(px(24.0))
+            .top(px(28.0))
             .right_0()
             .w(px(ICON_POPUP_W));
         deferred(list).with_priority(2)
@@ -110,14 +106,9 @@ fn popup_list(
         .absolute()
         .max_h(px(ROW_H * 7.0))
         .overflow_y_scroll()
-        .p(px(4.0))
         .flex()
         .flex_col()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme::border_subtle())
-        .bg(theme::bg_modal())
-        .shadow(theme::shadow_float())
+        .map(popover)
         .on_mouse_down_out(move |_, window, cx| on_toggle(false, window, cx))
         .children(labels.into_iter().enumerate().map(|(i, label)| {
             let on_select = on_select.clone();
@@ -128,7 +119,7 @@ fn popup_list(
                 .h(px(ROW_H))
                 .px(px(8.0))
                 .flex_none()
-                .rounded(px(5.0))
+                .rounded(px(ITEM_RADIUS))
                 .text_size(px(12.5))
                 .text_color(if i == selected {
                     theme::accent()

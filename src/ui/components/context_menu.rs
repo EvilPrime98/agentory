@@ -6,6 +6,7 @@ use gpui::{
     anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
+use crate::ui::components::popover::{ITEM_RADIUS, popover};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
 
@@ -34,15 +35,9 @@ pub fn context_menu(
         .track_focus(focus)
         .occlude()
         .w(px(224.0))
-        .p(px(6.0))
         .flex()
         .flex_col()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme::border_strong())
-        .bg(theme::bg_menu())
-        .shadow(theme::shadow_float())
-        .text_color(theme::text())
+        .map(popover)
         .on_mouse_down_out(move |_, window, cx| out_close(window, cx))
         .on_key_down(move |e, window, cx| {
             if e.keystroke.key == "escape" {
@@ -73,12 +68,13 @@ pub fn context_menu(
                 .gap(px(8.0))
                 .h(px(32.0))
                 .px(px(8.0))
-                .rounded(px(6.0))
+                .rounded(px(ITEM_RADIUS))
                 .text_size(px(13.0))
                 .when(item.disabled, |s| s.opacity(0.4))
                 .when(!item.disabled, |s| {
                     s.cursor_pointer()
-                        .hover(|s| s.bg(theme::accent_soft()))
+                        .hover(|s| s.bg(theme::hover()))
+                        .active(|s| s.bg(theme::pressed()))
                         .on_click(move |_, window, cx| {
                             on_click(window, cx);
                             close(window, cx);

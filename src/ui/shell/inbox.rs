@@ -9,6 +9,7 @@ use crate::route::{Navigate, Route};
 use crate::state::Stores;
 use crate::state::focus::{Idea, Item, Waiting, now_ms};
 use crate::state::sessions;
+use crate::ui::components::icon_button;
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -40,18 +41,11 @@ fn icon_button(
     glyph: Icon,
     hint: String,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex_none()
-        .size(px(20.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::hover()))
-        .tooltip(tooltip(hint))
-        .child(icon(glyph, px(12.0)).text_color(theme::text_muted()))
+    icon_button::icon_button(
+        id.into(),
+        icon(glyph, px(12.0)).text_color(theme::text_muted()),
+    )
+    .tooltip(tooltip(hint))
 }
 
 fn heading(label: String) -> gpui::Div {
@@ -293,7 +287,7 @@ impl Render for Inbox {
                                 } else {
                                     Icon::ChevronRight
                                 },
-                                px(11.0),
+                                px(12.0),
                             )
                             .text_color(theme::text_muted()),
                         )
