@@ -9,6 +9,7 @@ use gpui::{
 use crate::backend::completions::{self, Trigger};
 use crate::i18n::{t, t_args};
 use crate::model::{MODEL_CHOICES, SessionStatus, new_id};
+use crate::state::usage::SessionUsage;
 use crate::ui::chat::ChatView;
 use crate::ui::components::button::small_button;
 use crate::ui::components::text_area::TextArea;
@@ -469,23 +470,29 @@ impl ChatView {
             None => (t("chat.bar.model"), None),
         };
         let used = self.timeline.context_tokens;
-        let window = self
-            .live
-            .read(cx)
-            .context_window
-            .or_else(|| model.contains("[1m]").then_some(1_000_000));
         let context = (used > 0).then(|| {
-            let used_text = short_count(used);
-            match window.filter(|w| *w > 0) {
-                Some(window) => t_args(
-                    "chat.bar.context_percent",
-                    &[
-                        ("tokens", &used_text),
-                        ("percent", &(used * 100 / window).min(100).to_string()),
-                    ],
-                ),
-                None => t_args("chat.bar.context", &[("tokens", &used_text)]),
-            }
+            // The timeline knows a resumed conversation before the usage store does.
+            let usage = SessionUsage {
+                context_tokens: used,
+                model: self.timeline.model.as_ref().map(|(model, _)| model.clone()),
+                reported_window: self.live.read(cx).context_window,
+                compact_window: self
+                    .stores
+                    .usage
+                    .read(cx)
+                    .sessions
+                    .get(&self.session_id)
+                    .and_then(|u| u.compact_window),
+                ..Default::default()
+            };
+            t_args(
+                "chat.bar.context",
+                &[
+                    ("tokens", &short_count(used)),
+                    ("limit", &short_count(usage.compacts_at())),
+                    ("percent", &format!("{:.0}", usage.context_percent())),
+                ],
+            )
         });
         let turn_edits = self.timeline.turn_edits().count();
         div()

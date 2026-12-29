@@ -72,7 +72,7 @@ pub struct ChatView {
     selection: TextSelection,
     _task: Task<()>,
     _index_task: Task<()>,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 fn duration_text(ms: u64) -> String {
@@ -116,6 +116,7 @@ impl ChatView {
         });
         let observe = cx.observe(&composer, |_, _, cx| cx.notify());
         let observe_live = cx.observe(&live, |_, _, cx| cx.notify());
+        let observe_usage = cx.observe(&stores.usage, |_, _, cx| cx.notify());
         let index_task = cx.spawn(async move |this, cx| {
             let index = cx
                 .background_executor()
@@ -203,7 +204,7 @@ impl ChatView {
             selection: TextSelection::default(),
             _index_task: index_task,
             _task: task,
-            _subs: [sub, observe, observe_live],
+            _subs: [sub, observe, observe_live, observe_usage],
         }
     }
 
