@@ -64,6 +64,8 @@ pub struct Project {
     pub commands: Vec<CustomCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_detected: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extras_collapsed: bool,
     #[serde(
         default,
         deserialize_with = "string_or_none",
@@ -182,6 +184,7 @@ impl Project {
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
+            extras_collapsed: false,
             docs_dir: None,
             issues_dir: None,
             github_account: None,
@@ -246,6 +249,7 @@ impl Project {
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
+            extras_collapsed: false,
             docs_dir: None,
             issues_dir: None,
             github_account: None,
@@ -328,6 +332,20 @@ mod folder_tests {
         assert!(p.skill_models.is_empty() && p.doc_models.is_empty());
         p.skill_models.insert("com".into(), "haiku".into());
         p.doc_models.insert("docs/a.md".into(), "opus".into());
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn collapsed_extras_are_saved_only_when_set() {
+        let mut p: Project = serde_json::from_str(r#"{"id":"p","name":"n","path":"/p"}"#).unwrap();
+        assert!(!p.extras_collapsed);
+        assert!(
+            !serde_json::to_string(&p)
+                .unwrap()
+                .contains("extrasCollapsed")
+        );
+        p.extras_collapsed = true;
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
     }

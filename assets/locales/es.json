@@ -666,6 +666,7 @@
   "graphify.open_html_failed": "No se pudo abrir graph.html: {error}",
   "sidebar.commands_extra": "Comandos",
   "sidebar.commands": "COMANDOS",
+  "sidebar.extras": "EXTRAS",
   "commands.add": "Añadir comando",
   "commands.edit": "Editar comando",
   "commands.name": "Nombre",

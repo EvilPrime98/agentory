@@ -60,6 +60,7 @@ fn has_global_data(global: &Project) -> bool {
     !global.skill_args.is_empty()
         || !global.skill_models.is_empty()
         || !global.doc_models.is_empty()
+        || global.extras_collapsed
 }
 
 fn set_entry(map: &mut BTreeMap<String, String>, key: &str, value: Option<&str>) -> bool {
@@ -76,6 +77,7 @@ fn assemble(saved: Vec<Project>) -> Vec<Project> {
         global.skill_args = saved.skill_args;
         global.skill_models = saved.skill_models;
         global.doc_models = saved.doc_models;
+        global.extras_collapsed = saved.extras_collapsed;
     }
     let mut items = vec![global];
     items.extend(rest);
@@ -312,6 +314,19 @@ impl ProjectsStore {
         cx.notify();
     }
 
+    pub fn set_extras_collapsed(&mut self, id: &str, value: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if project.extras_collapsed == value {
+            return;
+        }
+        project.extras_collapsed = value;
+        self.save();
+        self.revision += 1;
+        cx.notify();
+    }
+
     pub fn set_skill_args(&mut self, id: &str, skill: &str, args: &str, cx: &mut Context<Self>) {
         let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
             return;
@@ -466,10 +481,19 @@ mod tests {
         saved.skill_args.insert("com".into(), "--apply".into());
         saved.skill_models.insert("com".into(), "haiku".into());
         saved.doc_models.insert("docs/a.md".into(), "opus".into());
+        saved.extras_collapsed = true;
         let global = assemble(vec![saved.clone()]).remove(0);
         assert_eq!(global.skill_args, saved.skill_args);
         assert_eq!(global.skill_models, saved.skill_models);
         assert_eq!(global.doc_models, saved.doc_models);
+        assert!(global.extras_collapsed);
+    }
+
+    #[test]
+    fn global_is_saved_for_collapsed_extras_alone() {
+        let mut global = Project::global();
+        global.extras_collapsed = true;
+        assert!(has_global_data(&global));
     }
 
     #[test]
