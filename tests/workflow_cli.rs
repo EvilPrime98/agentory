@@ -42,32 +42,17 @@ fn project(name: &str) -> PathBuf {
     dir
 }
 
-fn agentory_ancestor(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|a| a.join(".agentory").is_dir())
-        .map(Path::to_path_buf)
+fn in_project(dir: &Path) -> bool {
+    dir.ancestors().any(|a| a.join(".agentory").is_dir())
 }
 
-fn bare_dir() -> PathBuf {
-    let name = format!("agentory-wf-bare-{}", std::process::id());
-    let temp = std::env::temp_dir();
-    let mut candidates = vec![temp.clone(), PathBuf::from(env!("CARGO_TARGET_TMPDIR"))];
-    if let Some(root) = temp.ancestors().last() {
-        candidates.push(root.to_path_buf());
-    }
-    let mut blockers = Vec::new();
-    for base in candidates {
-        match agentory_ancestor(&base) {
-            Some(found) => blockers.push(found),
-            None => {
-                let dir = base.join(&name);
-                if std::fs::create_dir_all(&dir).is_ok() {
-                    return dir;
-                }
-            }
-        }
-    }
-    panic!("no directory without a `.agentory` ancestor is available; found: {blockers:?}");
+/// An existing directory outside any project. Tests only read from it: it may be the drive root.
+fn outside_any_project() -> PathBuf {
+    std::env::temp_dir()
+        .ancestors()
+        .find(|dir| !in_project(dir))
+        .expect("every ancestor of the temp dir is inside a project")
+        .to_path_buf()
 }
 
 fn file(dir: &Path, id: &str) -> PathBuf {
@@ -190,9 +175,9 @@ fn project_resolution() {
         1
     );
 
-    let bare = bare_dir();
+    let outside = outside_any_project();
     let dir_str = dir.to_str().unwrap();
-    let out = run(&bare, &["list", "--project", dir_str], None);
+    let out = run(&outside, &["list", "--project", dir_str], None);
     assert_eq!(json(&out).as_array().unwrap().len(), 1);
-    assert_eq!(error_code(&run(&bare, &["list"], None)), "no_project");
+    assert_eq!(error_code(&run(&outside, &["list"], None)), "no_project");
 }
