@@ -1,27 +1,34 @@
 //! Header pill with the 5-hour plan usage, opening a popover with the plan limits and one row per
 //! session (see `state::usage`).
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render, Rgba,
-    StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div,
+    prelude::*, px, relative,
 };
 
 use crate::i18n::{t, t_args};
 use crate::state::Stores;
 use crate::state::usage::{Limit, SessionUsage};
+use crate::ui::components::{popover::popover, scrollbar::Scrollbar, tooltip::tooltip};
 use crate::ui::theme;
 
 const WARN_PERCENT: f32 = 75.0;
 const CRITICAL_PERCENT: f32 = 90.0;
 /// A click that closes the popover through "click outside" must not reopen it via the pill.
 const REOPEN_GUARD_MS: u128 = 250;
+const PADDING: f32 = 16.0;
+/// The plan limits outrank the sessions, so their bars are thicker.
+const LIMIT_BAR_H: f32 = 6.0;
+const SESSION_BAR_H: f32 = 4.0;
 
 pub struct UsagePill {
     stores: Stores,
     open: bool,
     closed_at: Option<Instant>,
+    scrollbar: Scrollbar,
     _subs: Vec<Subscription>,
 }
 
@@ -35,17 +42,17 @@ fn bar_color(percent: f32) -> Rgba {
     }
 }
 
-fn bar(percent: f32, width: f32, height: f32, color: Rgba) -> impl IntoElement {
+fn bar(percent: f32, height: f32, color: Rgba) -> impl IntoElement {
     div()
         .flex_none()
-        .w(px(width))
+        .w_full()
         .h(px(height))
         .rounded(px(height / 2.0))
         .bg(theme::hover())
         .child(
             div()
                 .h_full()
-                .w(px(width * percent.clamp(0.0, 100.0) / 100.0))
+                .w(relative(percent.clamp(0.0, 100.0) / 100.0))
                 .rounded(px(height / 2.0))
                 .bg(color),
         )
@@ -84,16 +91,28 @@ fn resets_in(resets_at: u64) -> String {
     }
 }
 
-fn limit_row(label: String, limit: Option<Limit>, stale: bool) -> impl IntoElement {
-    let (percent, detail) = match limit {
-        Some(l) => (l.percent, l.resets_at.map(resets_in).unwrap_or_default()),
-        None => (0.0, t("usage.no_data")),
-    };
-    let color = if stale {
-        theme::text_muted()
+fn updated_ago(age: Duration) -> String {
+    let mins = age.as_secs() / 60;
+    if mins < 60 {
+        t_args("usage.updated_m", &[("m", &mins.to_string())])
     } else {
-        bar_color(percent)
-    };
+        t_args(
+            "usage.updated_hm",
+            &[
+                ("h", &(mins / 60).to_string()),
+                ("m", &(mins % 60).to_string()),
+            ],
+        )
+    }
+}
+
+fn meter_row(
+    label: String,
+    value: String,
+    current: bool,
+    bar: Option<impl IntoElement>,
+    detail: Option<String>,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -102,58 +121,90 @@ fn limit_row(label: String, limit: Option<Limit>, stale: bool) -> impl IntoEleme
             div()
                 .flex()
                 .justify_between()
-                .child(div().child(label))
+                .gap(px(8.0))
                 .child(
                     div()
-                        .text_color(theme::text_muted())
-                        .child(format!("{percent:.0}% · {detail}")),
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::text_secondary())
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .map(|s| {
+                            if current {
+                                s.font_weight(FontWeight::SEMIBOLD)
+                            } else {
+                                s.text_color(theme::text_muted())
+                            }
+                        })
+                        .child(value),
                 ),
         )
-        .child(bar(percent, 328.0, 6.0, color))
+        .children(bar)
+        .children(detail.map(|detail| {
+            div()
+                .text_size(px(12.0))
+                .text_color(theme::text_muted())
+                .child(detail)
+        }))
 }
 
-fn session_row(name: String, usage: Option<&SessionUsage>) -> impl IntoElement {
-    let row = div().flex().flex_col().gap(px(3.0)).child(
-        div()
-            .flex()
-            .justify_between()
-            .gap(px(8.0))
-            .child(div().min_w_0().truncate().child(name))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(theme::text_muted())
-                    .child(usage.map_or("—".to_string(), |u| {
-                        t_args(
-                            "usage.context",
-                            &[("percent", &format!("{:.0}", u.context_percent()))],
-                        )
-                    })),
-            ),
-    );
+fn limit_row(label: String, limit: Option<Limit>, stale: bool) -> impl IntoElement {
+    let percent = limit.map_or(0.0, |l| l.percent);
+    let color = if stale {
+        theme::text_muted()
+    } else {
+        bar_color(percent)
+    };
+    meter_row(
+        label,
+        limit.map_or_else(|| t("usage.no_data"), |_| format!("{percent:.0}%")),
+        limit.is_some() && !stale,
+        Some(bar(percent, LIMIT_BAR_H, color)),
+        limit.and_then(|l| l.resets_at).map(resets_in),
+    )
+}
+
+fn session_row(id: &str, name: String, usage: Option<&SessionUsage>) -> impl IntoElement {
+    let percent = usage.map(SessionUsage::context_percent);
+    let row = meter_row(
+        name,
+        percent.map_or("—".to_string(), |p| format!("{p:.0}%")),
+        percent.is_some(),
+        percent.map(|p| bar(p, SESSION_BAR_H, bar_color(p))),
+        usage.map(|u| {
+            t_args(
+                "usage.context_tokens",
+                &[
+                    ("tokens", &tokens(u.context_tokens)),
+                    ("limit", &tokens(u.compacts_at())),
+                ],
+            )
+        }),
+    )
+    .id(SharedString::from(format!("usage-session-{id}")));
     let Some(u) = usage else {
         return row;
     };
-    row.child(bar(
-        u.context_percent(),
-        328.0,
-        4.0,
-        bar_color(u.context_percent()),
-    ))
-    .child(
-        div()
-            .text_size(px(12.0))
-            .text_color(theme::text_muted())
-            .child(t_args(
-                "usage.token_breakdown",
-                &[
-                    ("input", &tokens(u.input)),
-                    ("output", &tokens(u.output)),
-                    ("cache_read", &tokens(u.cache_read)),
-                    ("cache_write", &tokens(u.cache_write)),
-                ],
-            )),
-    )
+    row.tooltip(tooltip(t_args(
+        "usage.token_breakdown",
+        &[
+            ("input", &tokens(u.input)),
+            ("output", &tokens(u.output)),
+            ("cache_read", &tokens(u.cache_read)),
+            ("cache_write", &tokens(u.cache_write)),
+        ],
+    )))
+}
+
+fn caption(text: String) -> impl IntoElement {
+    div()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::text_muted())
+        .child(text)
 }
 
 impl UsagePill {
@@ -166,6 +217,7 @@ impl UsagePill {
             stores,
             open: false,
             closed_at: None,
+            scrollbar: Scrollbar::new(),
             _subs: subs,
         }
     }
@@ -178,7 +230,7 @@ impl UsagePill {
         }
     }
 
-    fn toggle(&mut self, cx: &mut Context<Self>) {
+    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.close(cx);
         } else if self
@@ -186,17 +238,18 @@ impl UsagePill {
             .is_none_or(|t| t.elapsed().as_millis() > REOPEN_GUARD_MS)
         {
             self.open = true;
-            self.stores
-                .usage
-                .update(cx, |u, cx| u.refresh_limits(false, cx));
+            self.stores.usage.update(cx, |u, cx| u.refresh_limits(cx));
             cx.notify();
+            // The scrollbar needs the list's size, known only after its first layout.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
     }
 
     fn popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let usage = self.stores.usage.read(cx);
-        let stale = usage.unavailable;
-        let plan = usage.plan.unwrap_or_default();
+        let stale = usage.is_stale();
+        let age = usage.age();
+        let plan = usage.current_plan();
         let rows: Vec<AnyElement> = self
             .stores
             .sessions
@@ -204,7 +257,9 @@ impl UsagePill {
             .items
             .iter()
             .filter(|s| s.kind.is_agent())
-            .map(|s| session_row(s.name.clone(), usage.sessions.get(&s.id)).into_any_element())
+            .map(|s| {
+                session_row(&s.id, s.name.clone(), usage.sessions.get(&s.id)).into_any_element()
+            })
             .collect();
 
         deferred(
@@ -215,40 +270,51 @@ impl UsagePill {
                 .top(px(38.0))
                 .right_0()
                 .w(px(360.0))
-                .p(px(16.0))
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(theme::border_subtle())
-                .bg(theme::bg_modal())
-                .shadow(theme::shadow_float())
+                .map(popover)
+                .p(px(PADDING))
                 .text_size(px(13.0))
-                .text_color(theme::text())
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
-                .when(stale, |s| {
-                    s.child(div().text_color(theme::warning()).child(t("usage.stale")))
-                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .text_color(theme::text_muted())
+                        .child(caption(t("usage.title")))
+                        .children(age.filter(|_| stale).map(updated_ago)),
+                )
                 .child(limit_row(t("usage.limit_5h"), plan.five_hour, stale))
                 .child(limit_row(t("usage.limit_weekly"), plan.weekly, stale))
                 .child(div().h(px(1.0)).bg(theme::border_subtle()))
+                .child(caption(t("usage.sessions_title")))
                 .child(
+                    // Reaches the popover's edge, so the scrollbar sits in the padding.
                     div()
-                        .id("usage-sessions")
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .max_h(px(300.0))
-                        .overflow_y_scroll()
-                        .when(rows.is_empty(), |s| {
-                            s.child(
-                                div()
-                                    .text_color(theme::text_muted())
-                                    .child(t("usage.no_sessions")),
-                            )
-                        })
-                        .children(rows),
+                        .relative()
+                        .mr(px(-PADDING))
+                        .child(
+                            div()
+                                .id("usage-sessions")
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .max_h(px(300.0))
+                                .pr(px(PADDING))
+                                .overflow_y_scroll()
+                                .track_scroll(self.scrollbar.handle())
+                                .when(rows.is_empty(), |s| {
+                                    s.child(
+                                        div()
+                                            .text_color(theme::text_muted())
+                                            .child(t("usage.no_sessions")),
+                                    )
+                                })
+                                .children(rows),
+                        )
+                        .children(self.scrollbar.bar()),
                 ),
         )
         .with_priority(1)
@@ -259,8 +325,8 @@ impl UsagePill {
 impl Render for UsagePill {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let usage = self.stores.usage.read(cx);
-        let five_hour = usage.plan.and_then(|p| p.five_hour);
-        let stale = usage.unavailable || five_hour.is_none();
+        let five_hour = usage.current_plan().five_hour;
+        let stale = usage.is_stale() || five_hour.is_none();
         let percent = five_hour.map_or(0.0, |l| l.percent);
         let color = if stale {
             theme::text_muted()
@@ -294,9 +360,14 @@ impl Render for UsagePill {
                     })
                     .hover(|s| s.bg(theme::hover()))
                     .when(self.open, |s| s.bg(theme::hover()))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
                     .child("5h")
-                    .child(bar(percent, 40.0, 4.0, color))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(40.0))
+                            .child(bar(percent, 4.0, color)),
+                    )
                     .child(label),
             )
             .when(self.open, |s| s.child(self.popover(cx)))

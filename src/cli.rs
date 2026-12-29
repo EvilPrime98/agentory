@@ -47,6 +47,7 @@ enum Invocation {
     SecondApp,
     BareHook,
     ClearHook,
+    StatusLine,
     Help,
     Version,
     App,
@@ -73,6 +74,7 @@ fn classify(args: &[String], orchestrated: bool) -> Invocation {
     match args.first().copied().unwrap_or_default() {
         "bare-hook" => Invocation::BareHook,
         "clear-hook" => Invocation::ClearHook,
+        "status-line" => Invocation::StatusLine,
         "--help" | "-h" | "help" => Invocation::Help,
         "--version" => Invocation::Version,
         "app" => Invocation::App,
@@ -87,6 +89,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         Invocation::Gui => return None,
         Invocation::BareHook => return Some(bare_hook()),
         Invocation::ClearHook => return Some(clear_hook()),
+        Invocation::StatusLine => return Some(status_line()),
         Invocation::SecondApp => {
             attach_console();
             eprintln!("error: the orchestrator session cannot start another app");
@@ -196,6 +199,36 @@ fn clear_hook() -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("agentory clear-hook: {e}");
+            EXIT_FAILURE
+        }
+    }
+}
+
+/// Saves the plan limits and context use Claude Code passes to the status line. Prints nothing, so
+/// the status line stays empty.
+fn status_line() -> i32 {
+    let Ok(session) = std::env::var("AGENTORY_SESSION") else {
+        return 0;
+    };
+    let written = serde_json::from_reader::<_, Value>(std::io::stdin().lock())
+        .map_err(std::io::Error::other)
+        .and_then(|input| {
+            let mut report = input["rate_limits"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(context) = input.get("context_window").filter(|c| c.is_object()) {
+                report.insert("context_window".into(), context.clone());
+            }
+            if report.is_empty() {
+                return Ok(());
+            }
+            crate::platform::status::write_usage(&session, &report.into())
+        });
+    match written {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("agentory status-line: {e}");
             EXIT_FAILURE
         }
     }
@@ -499,6 +532,17 @@ mod tests {
             "--smoke 5 extra",
         ] {
             assert_eq!(invocation(unknown, false), Invocation::Unknown, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn hook_commands_are_recognized() {
+        for (args, expected) in [
+            ("bare-hook", Invocation::BareHook),
+            ("clear-hook", Invocation::ClearHook),
+            ("status-line", Invocation::StatusLine),
+        ] {
+            assert_eq!(invocation(args, false), expected, "{args}");
         }
     }
 

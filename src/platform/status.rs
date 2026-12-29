@@ -4,6 +4,10 @@
 //! (`Notification`, `Stop`, `StopFailure`, `UserPromptSubmit`) that write the event name to
 //! `<data dir>/Agentory/status/<session id>.status`; the app polls that file. No project or global
 //! settings file is touched, and sessions started outside the app are unaffected.
+//!
+//! The file also registers `agentory status-line` as the status line, unless the user or the
+//! project has their own. It saves the plan limits and context use Claude Code passes to it in
+//! `<session id>.usage.json` (see `state::usage`).
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -35,6 +39,7 @@ fn shell_path(p: &std::path::Path) -> String {
 
 const BARE_HOOK: &str = "agentory bare-hook";
 const CLEAR_HOOK: &str = "agentory clear-hook";
+const STATUS_LINE: &str = "agentory status-line";
 
 fn cleared_file(session_id: &str) -> PathBuf {
     status_dir().join(format!("{session_id}.claude"))
@@ -55,6 +60,27 @@ pub fn take_cleared(session_id: &str) -> Option<String> {
     Some(id)
 }
 
+fn usage_file(session_id: &str) -> PathBuf {
+    status_dir().join(format!("{session_id}.usage.json"))
+}
+
+pub fn write_usage(session_id: &str, report: &serde_json::Value) -> std::io::Result<()> {
+    std::fs::create_dir_all(status_dir())?;
+    let path = usage_file(session_id);
+    // Renamed into place, so the app never reads half a report.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, report.to_string())?;
+    std::fs::rename(&tmp, &path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+pub fn read_usage(session_id: &str) -> Option<(Vec<u8>, SystemTime)> {
+    let path = usage_file(session_id);
+    let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    Some((std::fs::read(path).unwrap_or_default(), at))
+}
+
 fn system_prompt_file(session_id: &str) -> PathBuf {
     status_dir().join(format!("{session_id}.system.txt"))
 }
@@ -63,6 +89,7 @@ fn system_prompt_file(session_id: &str) -> PathBuf {
 pub fn settings_json(
     session_id: &str,
     bare: bool,
+    status_line: bool,
     server: Option<&hooks::Target>,
 ) -> serde_json::Value {
     let target = shell_path(&status_file(session_id));
@@ -98,7 +125,11 @@ pub fn settings_json(
         hooks.insert("PermissionRequest".into(), post(hooks::HOOK_TIMEOUT_SECS));
         hooks.insert("MessageDisplay".into(), post(DISPLAY_TIMEOUT_SECS));
     }
-    json!({ "hooks": hooks })
+    let mut settings = json!({ "hooks": hooks });
+    if status_line {
+        settings["statusLine"] = json!({ "type": "command", "command": STATUS_LINE });
+    }
+    settings
 }
 
 /// Claude Code waits for this hook before it shows each batch of text.
@@ -108,14 +139,13 @@ const DISPLAY_TIMEOUT_SECS: u64 = 2;
 pub fn write_settings(
     session_id: &str,
     bare: bool,
+    status_line: bool,
     server: Option<&hooks::Target>,
 ) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(status_dir())?;
     let path = settings_file(session_id);
-    std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&settings_json(session_id, bare, server))?,
-    )?;
+    let settings = settings_json(session_id, bare, status_line, server);
+    std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
     Ok(path)
 }
 
@@ -149,6 +179,7 @@ pub fn cleanup(session_id: &str) {
     let _ = std::fs::remove_file(settings_file(session_id));
     let _ = std::fs::remove_file(system_prompt_file(session_id));
     let _ = std::fs::remove_file(cleared_file(session_id));
+    let _ = std::fs::remove_file(usage_file(session_id));
 }
 
 #[cfg(test)]
@@ -168,7 +199,7 @@ mod tests {
 
     #[test]
     fn settings_register_every_status_hook() {
-        let v = settings_json("abc", false, None);
+        let v = settings_json("abc", false, false, None);
         let on_clear = &v["hooks"]["SessionStart"][0];
         assert_eq!(on_clear["matcher"], "clear");
         assert_eq!(on_clear["hooks"].as_array().map(Vec::len), Some(1));
@@ -184,13 +215,21 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_is_registered_only_when_asked() {
+        assert!(settings_json("abc", false, false, None)["statusLine"].is_null());
+        let v = settings_json("abc", false, true, None);
+        assert_eq!(v["statusLine"]["type"], "command");
+        assert_eq!(v["statusLine"]["command"], STATUS_LINE);
+    }
+
+    #[test]
     fn approval_hooks_need_a_server() {
-        assert!(settings_json("abc", false, None)["hooks"]["PermissionRequest"].is_null());
+        assert!(settings_json("abc", false, false, None)["hooks"]["PermissionRequest"].is_null());
         let server = hooks::Target {
             url: "http://127.0.0.1:1/hook".into(),
             key: "k".into(),
         };
-        let v = settings_json("abc", false, Some(&server));
+        let v = settings_json("abc", false, false, Some(&server));
         for event in ["PermissionRequest", "MessageDisplay"] {
             let hook = &v["hooks"][event][0]["hooks"][0];
             assert_eq!(hook["type"], "http");
@@ -200,7 +239,7 @@ mod tests {
 
     #[test]
     fn bare_sessions_also_mark_the_transcript_started_by_clear() {
-        let start = &settings_json("abc", true, None)["hooks"]["SessionStart"][0];
+        let start = &settings_json("abc", true, false, None)["hooks"]["SessionStart"][0];
         assert_eq!(start["matcher"], "clear");
         assert_eq!(start["hooks"][1]["command"], BARE_HOOK);
     }

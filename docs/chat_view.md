@@ -53,7 +53,7 @@ The format is internal and undocumented ([ADR 16](../adr/0016-context-report-rea
 
 - **Thinking text is mostly absent:** 566 of 594 thinking blocks were empty. Show thinking as a state, not as content.
 - **Files are large:** up to 12.5 MB, with a median of 0.8 MB. `Tail` reads the whole file on the first poll.
-- **Context percentage:** `SessionUsage::context_window` in `src/state/usage.rs` assumes 200,000 tokens unless the model name contains `[1m]`. Check that against current models before showing a percentage in the composer.
+- **Context percentage:** `SessionUsage::context_window` in `src/state/usage.rs` uses the size a hook reported. Before the first report it goes by the model name (`has_large_window`). The composer, the usage popover and the office measure against the point where Claude Code compacts (`SessionUsage::compacts_at`), not the whole window.
 
 ### What the hooks offer
 
@@ -160,7 +160,7 @@ Differences from the plan above:
 - **No "load older" button.** The virtualized list reaches every message.
 - **"Edit from here"** puts the message in the composer and opens `/rewind` in the drawer.
 - **Queued messages** are taken back all at once, because Claude Code's Up key does the same. "Send now" is Escape.
-- **Context percentage** shows only once a hook has reported the window size; before that the bar shows the token count. `SessionUsage::context_window` is unchanged.
+- **Context percentage** counts up to compaction. Until Claude Code reports the sizes, the bar uses the defaults for the model.
 - **Highlighting** is a small lexer of our own (`src/ui/components/highlight.rs`), not a highlighting library.
 
 Frame times on a 102 MB transcript, debug build, median over about 70 frames:

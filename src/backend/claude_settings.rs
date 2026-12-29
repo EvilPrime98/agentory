@@ -176,6 +176,24 @@ fn path_in(config_dir: Option<OsString>, home: Option<PathBuf>) -> Option<PathBu
     Some(dir.join(FILE_NAME))
 }
 
+pub fn has_status_line(cwd: &Path) -> bool {
+    has_status_line_in(path(), cwd)
+}
+
+fn has_status_line_in(user_file: Option<PathBuf>, cwd: &Path) -> bool {
+    let project = cwd.join(".claude");
+    user_file
+        .into_iter()
+        .chain([project.join(FILE_NAME), project.join("settings.local.json")])
+        .any(|file| {
+            read_text(&file)
+                .ok()
+                .flatten()
+                .and_then(|text| parse(&text).ok())
+                .is_some_and(|settings| settings.contains_key("statusLine"))
+        })
+}
+
 pub fn read_text(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -302,6 +320,27 @@ mod tests {
             std::fs::write(&file, content).unwrap();
         }
         file
+    }
+
+    #[test]
+    fn a_status_line_is_found_in_each_settings_file() {
+        let user = temp_file("status-line", None);
+        let cwd = user.parent().unwrap().join("project");
+        let project = cwd.join(".claude");
+        std::fs::create_dir_all(&project).unwrap();
+        let found = || has_status_line_in(Some(user.clone()), &cwd);
+        assert!(!found());
+        for file in [
+            user.clone(),
+            project.join(FILE_NAME),
+            project.join("settings.local.json"),
+        ] {
+            std::fs::write(&file, "not json").unwrap();
+            assert!(!found(), "{}", file.display());
+            std::fs::write(&file, r#"{"statusLine":{"type":"command"}}"#).unwrap();
+            assert!(found(), "{}", file.display());
+            std::fs::remove_file(&file).unwrap();
+        }
     }
 
     fn key(dotted: &str) -> Vec<String> {

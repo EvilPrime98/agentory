@@ -8,6 +8,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Wi
 
 use crate::app::AppRoot;
 use crate::backend::account::{self, Profile};
+use crate::backend::claude_settings;
 use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
 use crate::backend::transcripts;
@@ -388,7 +389,9 @@ impl SessionsStore {
                 .hooks
                 .as_ref()
                 .and_then(|h| h.register(&id).inspect_err(|e| tracing::warn!("{e}")).ok());
-            let settings = status::write_settings(&id, bare, target.as_ref())
+            // `--settings` would replace a configured status line. Bare sessions load none.
+            let status_line = bare || !claude_settings::has_status_line(&cwd);
+            let settings = status::write_settings(&id, bare, status_line, target.as_ref())
                 .map_err(|e| format!("could not write the hook settings: {e}"))?;
             let mut args = vec![
                 "--settings".to_string(),
