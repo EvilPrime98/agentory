@@ -105,9 +105,44 @@ fn project_is_found_from_a_subdirectory_or_the_flag() {
 }
 
 #[test]
-fn other_writes_keep_the_custom_name() {
+fn extras_are_read_collapsed_and_expanded() {
+    let env = setup("extras");
+    let answer = |collapsed: bool| json!({ "extrasCollapsed": collapsed });
+    assert_eq!(json_out(&project(&env, &["extras"])), answer(false));
+
+    for _ in 0..2 {
+        let out = project(&env, &["extras", "collapse"]);
+        assert_eq!(json_out(&out), answer(true));
+        assert_eq!(stored(&env)["extrasCollapsed"], true);
+    }
+    assert_eq!(json_out(&project(&env, &["extras"])), answer(true));
+
+    let out = project(&env, &["extras", "expand"]);
+    assert_eq!(json_out(&out), answer(false));
+    assert!(stored(&env).get("extrasCollapsed").is_none());
+}
+
+#[test]
+fn global_extras_need_no_saved_entry() {
+    let env = setup("global");
+    let global = |args: &[&str]| {
+        let args = [&["extras"], args, &["--global"]].concat();
+        json_out(&run(&env, &env.config, "project", &args))["extrasCollapsed"].clone()
+    };
+    let other = stored(&env);
+    assert_eq!(global(&[]), false);
+    assert_eq!(global(&["expand"]), false);
+    assert_eq!(global(&["collapse"]), true);
+    assert_eq!(global(&[]), true);
+    assert_eq!(global(&["expand"]), false);
+    assert_eq!(stored(&env), other);
+}
+
+#[test]
+fn other_writes_keep_the_custom_name_and_the_fold() {
     let env = setup("keep");
     project(&env, &["name", "My API"]);
+    project(&env, &["extras", "collapse"]);
     let out = run(
         &env,
         &env.project,
@@ -116,6 +151,7 @@ fn other_writes_keep_the_custom_name() {
     );
     assert!(out.status.success());
     assert_eq!(stored(&env)["customName"], "My API");
+    assert_eq!(stored(&env)["extrasCollapsed"], true);
 }
 
 #[test]
@@ -126,10 +162,16 @@ fn bad_usage_changes_nothing() {
         &["name", "a", "b"],
         &["name", "a", "--clear"],
         &["name", "--bogus"],
+        &["name", "--global"],
+        &["extras", "toggle"],
+        &["extras", "collapse", "expand"],
+        &["extras", "--bogus"],
+        &["extras", "collapse", "--global", "--project", "."],
     ] {
         let out = project(&env, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert_eq!(error(&out)["code"], "usage", "{args:?}");
     }
     assert!(stored(&env).get("customName").is_none());
+    assert!(stored(&env).get("extrasCollapsed").is_none());
 }
