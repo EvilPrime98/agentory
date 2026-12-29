@@ -1436,8 +1436,12 @@ pub fn begin_modify(cx: &mut App) {
     toast::success(cx, t("sessions.worktree.creating"));
     cx.spawn(async move |cx| {
         let (p, sid) = (project.clone(), id.clone());
-        let result =
-            runtime::run(async move { git::add_worktree(&p.path, &p.name, &sid).await }).await;
+        let result = runtime::run(async move {
+            let facts = git::worktree_facts(&p.name, &sid);
+            let added = git::add_worktree(&p.path, &p.name, &sid).await;
+            git::with_context(added, &p.path, &facts).await
+        })
+        .await;
         cx.update(|cx| match result {
             Ok(wt) => {
                 let prefs = stores.prefs.read(cx).prefs.clone();
@@ -1457,7 +1461,10 @@ pub fn begin_modify(cx: &mut App) {
                     toast::error(cx, e);
                 }
             }
-            Err(e) => toast::error(cx, t_args("sessions.worktree.failed", &[("error", &e)])),
+            Err((e, context)) => {
+                let text = t_args("sessions.worktree.failed", &[("error", &e)]);
+                toast::error_detail(cx, text, &context);
+            }
         });
     })
     .detach();
@@ -1485,20 +1492,23 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
     cx.spawn(async move |cx| {
         let (p, sid, tg) = (project.clone(), id.clone(), tag.clone());
         let result = runtime::run(async move {
-            let wt = git::add_worktree_from(
-                &p.path,
-                &p.name,
-                &sid,
-                crate::selfbuild::clone::USER_BRANCH,
-            )
-            .await?;
-            match upstream::merge_tag(&wt, &tg).await {
-                Ok(merged) => Ok((wt, merged)),
-                Err(e) => {
-                    let _ = git::remove_worktree(&p.path, &wt).await;
-                    Err(e)
+            let base = crate::selfbuild::clone::USER_BRANCH;
+            let merged = async {
+                let wt = git::add_worktree_from(&p.path, &p.name, &sid, base).await?;
+                match upstream::merge_tag(&wt, &tg).await {
+                    Ok(merged) => Ok((wt, merged)),
+                    Err(e) => {
+                        let _ = git::remove_worktree(&p.path, &wt).await;
+                        Err(e)
+                    }
                 }
             }
+            .await;
+            let facts = [
+                ("Merging tag", tg.clone()),
+                ("Into branch", base.to_string()),
+            ];
+            git::with_context(merged, &p.path, &facts).await
         })
         .await;
         cx.update(|cx| match result {
@@ -1524,7 +1534,10 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
                     toast::error(cx, e);
                 }
             }
-            Err(e) => toast::error(cx, t_args("selfbuild.upstream.failed", &[("error", &e)])),
+            Err((e, context)) => {
+                let text = t_args("selfbuild.upstream.failed", &[("error", &e)]);
+                toast::error_detail(cx, text, &context);
+            }
         });
     })
     .detach();
@@ -1555,22 +1568,24 @@ fn launch(
     cx.spawn(async move |cx| {
         let (p, sid) = (project.clone(), id.clone());
         let result = runtime::run(async move {
-            let wt = git::add_worktree(&p.path, &p.name, &sid).await?;
+            let facts = git::worktree_facts(&p.name, &sid);
+            let added = git::add_worktree(&p.path, &p.name, &sid).await;
+            let wt = git::with_context(added, &p.path, &facts).await?;
             // `.claude/skills` is not carried over by git when it is untracked.
             if p.path.join("spm.json").exists()
                 && let Err(e) = spm::install(&wt.path, &[]).await
             {
                 tracing::warn!("spm install in the worktree failed: {e}");
             }
-            Ok::<_, String>(wt)
+            Ok::<_, (String, String)>(wt)
         })
         .await;
         cx.update(|cx| match result {
             Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, model, false, cx),
-            Err(e) => toast::error(
-                cx,
-                t_args("sessions.worktree.failed", &[("error", &e.to_string())]),
-            ),
+            Err((e, context)) => {
+                let text = t_args("sessions.worktree.failed", &[("error", &e)]);
+                toast::error_detail(cx, text, &context);
+            }
         });
     })
     .detach();

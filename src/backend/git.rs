@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::capture;
+use super::{capture, capture_both};
 
 /// A worktree created for a session.
 #[derive(Debug, Clone)]
@@ -53,6 +53,84 @@ pub async fn add_worktree(
     let path_str = path.to_string_lossy().into_owned();
     capture("git", &["worktree", "add", &path_str, "-b", &branch], repo).await?;
     Ok(Worktree { path, branch })
+}
+
+// ---- failure reports -----------------------------------------------------------------------
+
+pub struct Attempt {
+    pub label: String,
+    pub facts: Vec<(&'static str, String)>,
+}
+
+impl Attempt {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            facts: Vec::new(),
+        }
+    }
+
+    pub fn fact(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.facts.push((name, value.into()));
+        self
+    }
+}
+
+pub fn worktree_facts(project_name: &str, session_id: &str) -> Vec<(&'static str, String)> {
+    let path = worktree_path(project_name, session_id);
+    vec![
+        ("Command", "git worktree add".into()),
+        ("New branch", branch_name(session_id)),
+        ("Worktree path", path.display().to_string()),
+    ]
+}
+
+pub async fn failure_context(dir: &Path, facts: &[(&'static str, String)]) -> String {
+    let mut out = String::new();
+    for (name, value) in facts.iter().filter(|(_, value)| !value.is_empty()) {
+        out.push_str(&format!("{name}: {}\n", clip(value)));
+    }
+    out.push_str(&format!(
+        "Repository: {}\nThis session may be running in a different worktree; the failure \
+         happened in the repository above.",
+        dir.display()
+    ));
+    let args = ["--no-optional-locks", "status", "--untracked-files=normal"];
+    if let Ok(status) = git(dir, &args).await {
+        out.push_str("\n\ngit status after the failure:\n");
+        out.push_str(&clip(status.trim_end()));
+    }
+    out
+}
+
+pub async fn with_context<T>(
+    result: Result<T, String>,
+    dir: &Path,
+    facts: &[(&'static str, String)],
+) -> Result<T, (String, String)> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(e) => Err((e, failure_context(dir, facts).await)),
+    }
+}
+
+const CLIP_HEAD: usize = 2000;
+const CLIP_TAIL: usize = 4000;
+
+/// Cuts the middle out of a long text, to bound a prompt. Git puts the reason first and hooks put
+/// it last, so both ends stay.
+pub fn clip(text: &str) -> String {
+    let chars = text.chars().count();
+    if chars <= CLIP_HEAD + CLIP_TAIL {
+        return text.to_string();
+    }
+    let at = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    format!(
+        "{}\n[… {} characters omitted …]\n{}",
+        &text[..at(CLIP_HEAD)],
+        chars - CLIP_HEAD - CLIP_TAIL,
+        &text[at(chars - CLIP_TAIL)..]
+    )
 }
 
 // ---- review and apply (self-build) ---------------------------------------------------------
@@ -479,7 +557,7 @@ pub async fn repo_root(dir: &Path) -> Result<Option<(PathBuf, String)>, String> 
     Ok(Some((root, scope)))
 }
 
-fn spec(scope: &str) -> &str {
+pub fn spec(scope: &str) -> &str {
     if scope.is_empty() { "." } else { scope }
 }
 
@@ -797,13 +875,19 @@ pub async fn fetch(root: &Path) -> Result<(), String> {
 /// Pull, then push (publishing the branch when it has no upstream yet).
 pub async fn sync(root: &Path, status: &Status) -> Result<(), String> {
     if status.has_upstream {
-        git(root, &["pull"]).await?;
-        git(root, &["push"]).await.map(|_| ())
+        sync_step(root, &["pull"]).await?;
+        sync_step(root, &["push"]).await
     } else {
-        git(root, &["push", "--set-upstream", "origin", "HEAD"])
-            .await
-            .map(|_| ())
+        sync_step(root, &["push", "--set-upstream", "origin", "HEAD"]).await
     }
+}
+
+/// One command of a sync. The error names it, since a sync runs more than one.
+async fn sync_step(root: &Path, args: &[&str]) -> Result<(), String> {
+    capture_both("git", args, root)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("$ git {}\n{e}", args.join(" ")))
 }
 
 /// One branch the switcher can offer.
@@ -1141,6 +1225,88 @@ u UU N... 1 2 3 4 a b c clash.rs\0\
         stash_pop(&root, 0).await.unwrap();
         assert!(stash_list(&root).await.unwrap().is_empty());
         discard_everything(&root, "").await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sync_error_names_the_command_and_the_conflict() {
+        let dir = std::env::temp_dir().join(format!("agentory-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q", "--bare", "origin.git"]).await;
+        sh(&dir, &["clone", "-q", "origin.git", "a"]).await;
+        let a = dir.join("a");
+        fs::write(a.join("f"), "base\n").unwrap();
+        sh(&a, &["add", "-A"]).await;
+        sh(&a, &["commit", "-qm", "base"]).await;
+        sh(&a, &["push", "-q", "-u", "origin", "HEAD"]).await;
+        sh(&dir, &["clone", "-q", "origin.git", "b"]).await;
+        let b = dir.join("b");
+
+        fs::write(a.join("f"), "theirs\n").unwrap();
+        sh(&a, &["commit", "-qam", "theirs"]).await;
+        sh(&a, &["push", "-q"]).await;
+        sh(&b, &["config", "pull.rebase", "false"]).await;
+        sh(&b, &["config", "user.name", "t"]).await;
+        sh(&b, &["config", "user.email", "t@t"]).await;
+        fs::write(b.join("f"), "mine\n").unwrap();
+        sh(&b, &["commit", "-qam", "mine"]).await;
+
+        let st = status(&b, "").await.unwrap();
+        let error = sync(&b, &st).await.unwrap_err();
+        assert!(error.starts_with("$ git pull\n"), "{error}");
+        assert!(error.contains("CONFLICT"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_keeps_both_ends_of_a_long_text() {
+        assert_eq!(clip("short"), "short");
+        let exact = "x".repeat(CLIP_HEAD + CLIP_TAIL);
+        assert_eq!(clip(&exact), exact);
+        // Multi-byte, so a cut by bytes would panic.
+        let long = format!(
+            "{}{}{}",
+            "á".repeat(CLIP_HEAD),
+            "é".repeat(10),
+            "ñ".repeat(CLIP_TAIL)
+        );
+        assert_eq!(
+            clip(&long),
+            format!(
+                "{}\n[… 10 characters omitted …]\n{}",
+                "á".repeat(CLIP_HEAD),
+                "ñ".repeat(CLIP_TAIL)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn failure_context_describes_the_repository() {
+        let dir = std::env::temp_dir().join(format!("agentory-ctx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let facts = Attempt::new("Fetch").fact("Command", "git fetch").facts;
+
+        let plain = failure_context(&dir, &facts).await;
+        assert!(
+            plain.starts_with("Command: git fetch\nRepository: "),
+            "{plain}"
+        );
+        assert!(!plain.contains("git status"), "{plain}");
+
+        sh(&dir, &["init", "-q", "-b", "trunk"]).await;
+        fs::write(dir.join("dirty.txt"), "x").unwrap();
+        let text = failure_context(&dir, &facts).await;
+        for part in [
+            "Command: git fetch",
+            &dir.display().to_string(),
+            "different worktree",
+            "git status after the failure:\nOn branch trunk",
+            "dirty.txt",
+        ] {
+            assert!(text.contains(part), "missing {part}: {text}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

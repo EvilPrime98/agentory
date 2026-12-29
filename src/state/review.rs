@@ -5,7 +5,7 @@
 use futures_util::future::join;
 use gpui::Context;
 
-use crate::backend::git::Worktree;
+use crate::backend::git::{self, Worktree};
 use crate::i18n::{t, t_args};
 use crate::runtime;
 use crate::selfbuild::apply::{self, Applied, Staged};
@@ -259,17 +259,23 @@ impl ReviewStore {
     fn remove_worktree(paths: Paths, wt: Worktree, cx: &mut Context<Self>) {
         cx.spawn(async move |_, cx| {
             let branch = wt.branch.clone();
-            let result = runtime::run(async move { apply::discard(&paths, &wt).await }).await;
-            if let Err(e) = result {
+            let result = runtime::run(async move {
+                let discarded = apply::discard(&paths, &wt).await;
+                let facts = [
+                    ("Branch", wt.branch.clone()),
+                    ("Worktree path", wt.path.display().to_string()),
+                ];
+                git::with_context(discarded, &paths.clone_dir(), &facts).await
+            })
+            .await;
+            if let Err((e, context)) = result {
                 tracing::warn!("could not remove worktree {branch}: {e}");
                 cx.update(|cx| {
-                    toast::error(
-                        cx,
-                        t_args(
-                            "review.cleanup_failed",
-                            &[("branch", &branch), ("error", &e)],
-                        ),
-                    )
+                    let text = t_args(
+                        "review.cleanup_failed",
+                        &[("branch", &branch), ("error", &e)],
+                    );
+                    toast::error_detail(cx, text, &context);
                 });
             }
         })

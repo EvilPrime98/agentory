@@ -17,14 +17,25 @@ pub mod transcripts;
 pub mod workflow;
 
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 
 use tokio::process::Command;
 
 /// Run `program args…` in `dir` and return its stdout, or the stderr/exit status as the error.
 pub(crate) async fn capture(program: &str, args: &[&str], dir: &Path) -> Result<String, String> {
     let env = account::env_for_call(program, args, dir).await;
-    capture_with_env(program, args, dir, env).await
+    capture_with_env(program, args, dir, env, false).await
+}
+
+/// Like [`capture`], but the error keeps stdout as well as stderr: git reports merge conflicts
+/// there, and so do many hooks.
+pub(crate) async fn capture_both(
+    program: &str,
+    args: &[&str],
+    dir: &Path,
+) -> Result<String, String> {
+    let env = account::env_for_call(program, args, dir).await;
+    capture_with_env(program, args, dir, env, true).await
 }
 
 async fn capture_with_env(
@@ -32,6 +43,7 @@ async fn capture_with_env(
     args: &[&str],
     dir: &Path,
     env: Vec<(String, String)>,
+    both: bool,
 ) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -54,16 +66,27 @@ async fn capture_with_env(
         Ok(stdout)
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let msg = if stderr.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            stderr.trim().to_string()
-        };
-        Err(if msg.is_empty() {
-            format!("{program} exited with {}", out.status)
-        } else {
-            msg
-        })
+        Err(failure_message(program, out.status, &stdout, &stderr, both))
+    }
+}
+
+fn failure_message(
+    program: &str,
+    status: ExitStatus,
+    stdout: &str,
+    stderr: &str,
+    both: bool,
+) -> String {
+    let (stdout, stderr) = (stdout.trim(), stderr.trim());
+    let msg = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) if both => format!("{stdout}\n{stderr}"),
+        (_, false) => stderr.to_string(),
+        _ => stdout.to_string(),
+    };
+    if msg.is_empty() {
+        format!("{program} exited with {status}")
+    } else {
+        msg
     }
 }
 
@@ -73,4 +96,21 @@ pub(crate) async fn sh(dir: &Path, args: &[&str]) {
     let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
     a.extend_from_slice(args);
     capture("git", &a, dir).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_message_keeps_stdout_only_when_asked_or_alone() {
+        let status = ExitStatus::default();
+        let message = |out, err, both| failure_message("git", status, out, err, both);
+        assert_eq!(message("out\n", "err\n", false), "err");
+        assert_eq!(message("out\n", "err\n", true), "out\nerr");
+        assert_eq!(message("out\n", " ", false), "out");
+        assert_eq!(message("out\n", "", true), "out");
+        assert_eq!(message("", "err", true), "err");
+        assert!(message("", "", true).starts_with("git exited with "));
+    }
 }

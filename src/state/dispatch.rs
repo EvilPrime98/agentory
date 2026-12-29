@@ -179,14 +179,24 @@ impl Dispatcher {
         let project = project.clone();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let repo = project.path.clone();
-            let result =
-                runtime::run(async move { plan::publish(&repo, &branch, &done).await }).await;
+            let result = runtime::run(async move {
+                let published = plan::publish(&repo, &branch, &done).await;
+                let facts = [
+                    ("Plan branch", branch),
+                    ("Target", "origin/dev".to_string()),
+                ];
+                git::with_context(published, &repo, &facts).await
+            })
+            .await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => {
                     let _ = tasks::finish_plan(&project.path);
                     this.publishing.remove(&project.id);
                 }
-                Err(e) => toast::error(cx, t_args("office.pr.failed", &[("error", &e)])),
+                Err((e, context)) => {
+                    let text = t_args("office.pr.failed", &[("error", &e)]);
+                    toast::error_detail(cx, text, &context);
+                }
             });
         })
         .detach();
@@ -319,19 +329,22 @@ impl Dispatcher {
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let (p, s) = (project.clone(), sid.clone());
             let result = runtime::run(async move {
-                let wt = match &plan_branch {
-                    Some(base) => {
-                        git::ensure_branch(&p.path, base).await?;
-                        git::add_worktree_from(&p.path, &p.name, &s, base).await?
-                    }
-                    None => git::add_worktree(&p.path, &p.name, &s).await?,
+                let added = match &plan_branch {
+                    Some(base) => match git::ensure_branch(&p.path, base).await {
+                        Ok(()) => git::add_worktree_from(&p.path, &p.name, &s, base).await,
+                        Err(e) => Err(e),
+                    },
+                    None => git::add_worktree(&p.path, &p.name, &s).await,
                 };
+                let mut facts = git::worktree_facts(&p.name, &s);
+                facts.extend(plan_branch.map(|base| ("Base branch", base)));
+                let wt = git::with_context(added, &p.path, &facts).await?;
                 if p.path.join("spm.json").exists()
                     && let Err(e) = spm::install(&wt.path, &[]).await
                 {
                     tracing::warn!("spm install in the worktree failed: {e}");
                 }
-                Ok::<_, String>(wt)
+                Ok::<_, (String, String)>(wt)
             })
             .await;
             let _ = this.update(cx, |this, cx| match result {
@@ -342,11 +355,12 @@ impl Dispatcher {
                     }
                     Self::spawn(&stores, &project, sid, Some(wt), prompt, cx);
                 }
-                Err(e) => {
+                Err((e, context)) => {
                     let _ = tasks::release(&project.path, &task_id, &sid);
                     this.workers.remove(&sid);
                     this.failed.insert(task_id);
-                    toast::error(cx, t_args("sessions.worktree.failed", &[("error", &e)]));
+                    let text = t_args("sessions.worktree.failed", &[("error", &e)]);
+                    toast::error_detail(cx, text, &context);
                 }
             });
         })
