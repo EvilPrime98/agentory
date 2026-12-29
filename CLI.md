@@ -217,7 +217,11 @@ agentory commands rm dev-server --yes
 
 ## `agentory project`
 
-Read or change the name Agentory shows for a project. The folder and its worktrees are not renamed. The project is the registered project containing the current directory; `--project PATH` overrides. Global cannot be renamed.
+Read or change how Agentory shows a project: its name, and whether its extras are folded. The project is the registered project containing the current directory; `--project PATH` overrides. It works whether or not the app is running.
+
+### Name
+
+Renaming leaves the folder and its worktrees alone. Global cannot be renamed.
 
 | Command | Does |
 | --- | --- |
@@ -232,6 +236,23 @@ JSON output, for all three: `{"name", "folderName"}`. Errors (all exit `2`): `no
 ```sh
 agentory project name "My API"
 agentory project name --clear --project ~/code/my-app
+```
+
+### Extras
+
+Extras are the rows under a project's `EXTRAS` header in the sidebar: the pages and COMMANDS. Folding them leaves only the sessions.
+
+| Command | Does |
+| --- | --- |
+| `agentory project extras` | Print `expanded` or `collapsed` |
+| `agentory project extras collapse` | Fold the extras |
+| `agentory project extras expand` | Unfold them |
+
+All three accept `--global` instead of `--project PATH`, for the Global project. JSON output: `{"extrasCollapsed": bool}`. Setting the current value again succeeds. Errors (all exit `2`): `not_registered`, `usage`.
+
+```sh
+agentory project extras collapse
+agentory project extras expand --global
 ```
 
 ## `agentory tasks`
