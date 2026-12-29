@@ -348,7 +348,8 @@ impl OrchestratorStore {
         self.write_prompt(&prompt_file, cx)?;
         let endpoint = self.endpoint(cx)?;
         let id = new_id("o");
-        let settings = status::write_settings(&id, false, None).map_err(|e| e.to_string())?;
+        let settings =
+            status::write_settings(&id, false, false, None).map_err(|e| e.to_string())?;
         let saved = saved_conversation().filter(|c| transcripts::find_file(c).is_some());
         let claude_id = saved
             .clone()
