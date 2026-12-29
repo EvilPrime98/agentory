@@ -14,7 +14,7 @@ use super::skills::{card, icon_button, muted_note};
 use crate::backend::gh::{
     self, Check, CheckState, Comment, IssueDetail, IssueSummary, PrDetail, PrSummary, Setup,
 };
-use crate::backend::git::{DiffLine, LineKind, parse_diff};
+use crate::backend::git::{self, Attempt, DiffLine, LineKind, parse_diff};
 use crate::backend::transcripts;
 use crate::i18n::{t, t_args, t_n};
 use crate::model::Folder;
@@ -554,7 +554,21 @@ impl GithubPage {
             Picker::Labels => "github.labels",
             Picker::Assignees => "github.assignees",
         });
-        self.op(label, false, cx, move |dir| async move {
+        let (kind, flag) = match picker {
+            Picker::Labels => ("Label", "label"),
+            Picker::Assignees => ("Assignee", "assignee"),
+        };
+        let (verb, change) = if on {
+            ("remove", "removed")
+        } else {
+            ("add", "added")
+        };
+        let edit = format!("edit --{verb}-{flag} {name}");
+        let attempt = self
+            .item_attempt(label, false, number, &edit)
+            .fact(kind, name.as_str())
+            .fact("Change", change);
+        self.op(attempt, false, cx, move |dir| async move {
             match picker {
                 Picker::Labels => gh::issue_label(&dir, number, &name, !on).await,
                 Picker::Assignees => gh::issue_assignee(&dir, number, &name, !on).await,
@@ -589,7 +603,8 @@ impl GithubPage {
             return;
         };
         self.editing_issue = false;
-        self.op(t("github.edit"), false, cx, move |dir| async move {
+        let attempt = self.item_attempt(t("github.edit"), false, number, "edit");
+        self.op(attempt, false, cx, move |dir| async move {
             gh::issue_edit(&dir, number, &title, &body).await
         });
     }
@@ -615,7 +630,12 @@ impl GithubPage {
             return;
         }
         self.editing_comment = None;
-        self.op(t("github.edit"), false, cx, move |dir| async move {
+        let command = format!("gh api -X PATCH repos/{{owner}}/{{repo}}/issues/comments/{id}");
+        let mut attempt = Attempt::new(t("github.edit")).fact("Command", command);
+        if let Some(number) = self.issue {
+            attempt = attempt.fact("Issue", format!("#{number}"));
+        }
+        self.op(attempt, false, cx, move |dir| async move {
             gh::comment_edit(&dir, id, &body).await
         });
     }
@@ -737,7 +757,26 @@ impl GithubPage {
         cx.notify();
     }
 
-    fn op<F, Fut>(&mut self, label: String, reset: bool, cx: &mut Context<Self>, f: F)
+    /// What was tried on one pull request or issue. Its title and body stay out: other people
+    /// write them, and the prompt is submitted without review.
+    fn item_attempt(&self, label: String, is_pr: bool, number: u64, verb: &str) -> Attempt {
+        let (kind, cmd) = if is_pr {
+            ("Pull request", "pr")
+        } else {
+            ("Issue", "issue")
+        };
+        let mut attempt = Attempt::new(label)
+            .fact(kind, format!("#{number}"))
+            .fact("Command", format!("gh {cmd} {verb} {number}"));
+        if is_pr && let Some(pr) = self.pr_detail.as_ref().filter(|pr| pr.number == number) {
+            attempt = attempt
+                .fact("Head branch", pr.head_ref_name.as_str())
+                .fact("Base branch", pr.base_ref_name.as_str());
+        }
+        attempt
+    }
+
+    fn op<F, Fut>(&mut self, attempt: Attempt, reset: bool, cx: &mut Context<Self>, f: F)
     where
         F: FnOnce(PathBuf) -> Fut,
         Fut: Future<Output = Result<(), String>> + Send + 'static,
@@ -752,9 +791,11 @@ impl GithubPage {
         self.busy = true;
         self.failure = None;
         cx.notify();
-        let fut = f(dir);
+        let fut = f(dir.clone());
+        let Attempt { label, facts } = attempt;
         cx.spawn(async move |this, cx| {
-            let result = runtime::run(fut).await;
+            let result =
+                runtime::run(async move { git::with_context(fut.await, &dir, &facts).await }).await;
             this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
@@ -765,9 +806,10 @@ impl GithubPage {
                             this.close_create(cx);
                         }
                     }
-                    Err(output) => {
+                    Err((output, context)) => {
                         let text = t_args("github.failed", &[("op", &label)]);
-                        toast::error_detail(cx, text, &output);
+                        let detail = format!("{}\n\n{context}", git::clip(&output));
+                        toast::error_detail(cx, text, &detail);
                         this.failure = Some(Failure { op: label, output });
                         this.failure_open = false;
                     }
@@ -826,7 +868,8 @@ impl GithubPage {
         )
         .labels(t("github.merge"), t("common.cancel"));
         self.ask(options, cx, move |this, cx| {
-            this.op(t("github.merge"), false, cx, move |dir| async move {
+            let attempt = this.item_attempt(t("github.merge"), true, number, "merge --merge");
+            this.op(attempt, false, cx, move |dir| async move {
                 gh::pr_merge(&dir, number).await
             });
         });
@@ -840,7 +883,8 @@ impl GithubPage {
         )
         .labels(t("github.close"), t("common.cancel"));
         self.ask(options, cx, move |this, cx| {
-            this.op(t("github.close"), false, cx, move |dir| async move {
+            let attempt = this.item_attempt(t("github.close"), is_pr, number, "close");
+            this.op(attempt, false, cx, move |dir| async move {
                 if is_pr {
                     gh::pr_close(&dir, number).await
                 } else {
@@ -852,7 +896,8 @@ impl GithubPage {
 
     fn reopen(&mut self, number: u64, cx: &mut Context<Self>) {
         let is_pr = self.tab == Tab::Prs;
-        self.op(t("github.reopen"), false, cx, move |dir| async move {
+        let attempt = self.item_attempt(t("github.reopen"), is_pr, number, "reopen");
+        self.op(attempt, false, cx, move |dir| async move {
             if is_pr {
                 gh::pr_reopen(&dir, number).await
             } else {
@@ -868,17 +913,20 @@ impl GithubPage {
         )
         .labels(t("github.delete_branch"), t("common.cancel"));
         self.ask(options, cx, move |this, cx| {
-            this.op(
-                t("github.delete_branch"),
-                false,
-                cx,
-                move |dir| async move { gh::delete_branch(&dir, &branch).await },
-            );
+            let command =
+                format!("gh api -X DELETE repos/{{owner}}/{{repo}}/git/refs/heads/{branch}");
+            let attempt = Attempt::new(t("github.delete_branch"))
+                .fact("Command", command)
+                .fact("Branch", branch.as_str());
+            this.op(attempt, false, cx, move |dir| async move {
+                gh::delete_branch(&dir, &branch).await
+            });
         });
     }
 
     fn checkout(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.op(t("github.checkout"), false, cx, move |dir| async move {
+        let attempt = self.item_attempt(t("github.checkout"), true, number, "checkout");
+        self.op(attempt, false, cx, move |dir| async move {
             gh::pr_checkout(&dir, number).await
         });
     }
@@ -893,7 +941,8 @@ impl GithubPage {
         let Some(number) = (if is_pr { self.pr } else { self.issue }) else {
             return;
         };
-        self.op(t("github.comment"), true, cx, move |dir| async move {
+        let attempt = self.item_attempt(t("github.comment"), is_pr, number, "comment");
+        self.op(attempt, true, cx, move |dir| async move {
             if is_pr {
                 gh::pr_comment(&dir, number, &body).await
             } else {
@@ -930,7 +979,16 @@ impl GithubPage {
         } else {
             "github.new.issue"
         });
-        self.op(label, true, cx, move |dir| async move {
+        let (command, kind) = if is_pr {
+            ("gh pr create", "pull request")
+        } else {
+            ("gh issue create", "issue")
+        };
+        let attempt = Attempt::new(label)
+            .fact("Command", command)
+            .fact("Kind", kind)
+            .fact("Title", title.as_str());
+        self.op(attempt, true, cx, move |dir| async move {
             if is_pr {
                 gh::pr_create(&dir, &title, &body).await
             } else {

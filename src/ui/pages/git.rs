@@ -18,7 +18,7 @@ use gpui::{
 
 use super::skills::{icon_button, muted_note};
 use crate::backend::git::{
-    self, Branch, Change, ChangeKind, Commit, DiffLine, LineKind, Stash, Status,
+    self, Attempt, Branch, Change, ChangeKind, Commit, DiffLine, LineKind, Stash, Status,
 };
 use crate::i18n::{t, t_args, t_n};
 use crate::route::{GoBack, Navigate};
@@ -655,7 +655,7 @@ impl GitPage {
     /// expandable output under the header.
     fn op<F, Fut>(
         &mut self,
-        label: String,
+        attempt: Attempt,
         net: bool,
         clear_message: bool,
         cx: &mut Context<Self>,
@@ -664,12 +664,12 @@ impl GitPage {
         F: FnOnce(PathBuf) -> Fut,
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
-        self.op_notify(label, None, net, clear_message, cx, f);
+        self.op_notify(attempt, None, net, clear_message, cx, f);
     }
 
     fn op_notify<F, Fut>(
         &mut self,
-        label: String,
+        attempt: Attempt,
         success: Option<String>,
         net: bool,
         clear_message: bool,
@@ -692,9 +692,12 @@ impl GitPage {
         }
         self.failure = None;
         cx.notify();
-        let fut = f(root);
+        let fut = f(root.clone());
+        let Attempt { label, facts } = attempt;
         cx.spawn(async move |this, cx| {
-            let result = runtime::run(fut).await;
+            let result =
+                runtime::run(async move { git::with_context(fut.await, &root, &facts).await })
+                    .await;
             this.update(cx, |this, cx| {
                 if net {
                     this.net_busy = false;
@@ -713,9 +716,10 @@ impl GitPage {
                             this.message.update(cx, |m, cx| m.set_value("", cx));
                         }
                     }
-                    Err(output) => {
+                    Err((output, context)) => {
                         let text = t_args("git.failed", &[("op", &label)]);
-                        toast::error_detail(cx, text, &output);
+                        let detail = format!("{}\n\n{context}", git::clip(&output));
+                        toast::error_detail(cx, text, &detail);
                         this.failure = Some(Failure { op: label, output });
                         this.failure_open = false;
                     }
@@ -728,6 +732,13 @@ impl GitPage {
         .detach();
     }
 
+    fn current_branch(&self) -> String {
+        self.status
+            .branch
+            .clone()
+            .unwrap_or_else(|| "detached HEAD".into())
+    }
+
     fn paths_of(change: &Change) -> Vec<String> {
         let mut paths = vec![change.path.clone()];
         paths.extend(change.from.clone());
@@ -735,41 +746,48 @@ impl GitPage {
     }
 
     fn stage(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        self.op(t("git.stage"), false, false, cx, move |root| async move {
+        let attempt = Attempt::new(t("git.stage"))
+            .fact("Command", "git add")
+            .fact("Files", paths.join(", "));
+        self.op(attempt, false, false, cx, move |root| async move {
             git::stage(&root, &paths).await
         });
     }
 
     fn stage_all(&mut self, cx: &mut Context<Self>) {
         let scope = self.scope.clone();
-        self.op(
-            t("git.stage_all"),
-            false,
-            false,
-            cx,
-            move |root| async move { git::stage_everything(&root, &scope).await },
-        );
+        let attempt = Attempt::new(t("git.stage_all"))
+            .fact("Command", "git add -A")
+            .fact("Files", git::spec(&scope));
+        self.op(attempt, false, false, cx, move |root| async move {
+            git::stage_everything(&root, &scope).await
+        });
     }
 
     fn unstage(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        self.op(t("git.unstage"), false, false, cx, move |root| async move {
+        let attempt = Attempt::new(t("git.unstage"))
+            .fact("Command", "git restore --staged")
+            .fact("Files", paths.join(", "));
+        self.op(attempt, false, false, cx, move |root| async move {
             git::unstage(&root, &paths).await
         });
     }
 
     fn unstage_all(&mut self, cx: &mut Context<Self>) {
         let scope = self.scope.clone();
-        self.op(
-            t("git.unstage_all"),
-            false,
-            false,
-            cx,
-            move |root| async move { git::unstage_everything(&root, &scope).await },
-        );
+        let attempt = Attempt::new(t("git.unstage_all"))
+            .fact("Command", "git restore --staged")
+            .fact("Files", git::spec(&scope));
+        self.op(attempt, false, false, cx, move |root| async move {
+            git::unstage_everything(&root, &scope).await
+        });
     }
 
     fn ignore(&mut self, rule: String, cx: &mut Context<Self>) {
-        self.op(t("git.ignore"), false, false, cx, move |root| async move {
+        let attempt = Attempt::new(t("git.ignore"))
+            .fact("Action", "add to .gitignore")
+            .fact("Rule", rule.as_str());
+        self.op(attempt, false, false, cx, move |root| async move {
             git::ignore(&root, &rule).await
         });
     }
@@ -844,7 +862,15 @@ impl GitPage {
         confirm::ask(cx, options, move |answer, _, cx| {
             if answer == Some(true) {
                 page.update(cx, |this, cx| {
-                    this.op(t("git.discard"), false, false, cx, move |root| async move {
+                    let command = if change.kind == ChangeKind::Untracked {
+                        "git clean -f -d"
+                    } else {
+                        "git restore"
+                    };
+                    let attempt = Attempt::new(t("git.discard"))
+                        .fact("Command", command)
+                        .fact("Files", change.path.as_str());
+                    this.op(attempt, false, false, cx, move |root| async move {
                         git::discard(&root, &change).await
                     });
                 });
@@ -862,13 +888,12 @@ impl GitPage {
             if answer == Some(true) {
                 page.update(cx, |this, cx| {
                     let scope = this.scope.clone();
-                    this.op(
-                        t("git.discard_all"),
-                        false,
-                        false,
-                        cx,
-                        move |root| async move { git::discard_everything(&root, &scope).await },
-                    );
+                    let attempt = Attempt::new(t("git.discard_all"))
+                        .fact("Command", "git restore, then git clean -f -d")
+                        .fact("Files", git::spec(&scope));
+                    this.op(attempt, false, false, cx, move |root| async move {
+                        git::discard_everything(&root, &scope).await
+                    });
                 });
             }
         });
@@ -907,7 +932,14 @@ impl GitPage {
 
     fn run_commit(&mut self, message: String, stage_all: bool, cx: &mut Context<Self>) {
         let scope = self.scope.clone();
-        self.op(t("git.commit"), false, true, cx, move |root| async move {
+        let mut attempt = Attempt::new(t("git.commit"))
+            .fact("Command", "git commit")
+            .fact("Branch", self.current_branch())
+            .fact("Commit message", message.as_str());
+        if stage_all {
+            attempt = attempt.fact("Stage all first", "yes");
+        }
+        self.op(attempt, false, true, cx, move |root| async move {
             if stage_all {
                 git::stage_everything(&root, &scope).await?;
             }
@@ -916,15 +948,27 @@ impl GitPage {
     }
 
     fn fetch(&mut self, cx: &mut Context<Self>) {
-        self.op(t("git.fetch"), true, false, cx, |root| async move {
+        let attempt = Attempt::new(t("git.fetch"))
+            .fact("Command", "git fetch")
+            .fact("Branch", self.current_branch());
+        self.op(attempt, true, false, cx, |root| async move {
             git::fetch(&root).await
         });
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
         let status = self.status.clone();
+        let branch = self.current_branch();
+        let attempt = Attempt::new(t("git.sync")).fact("Branch", branch.as_str());
+        let attempt = if status.has_upstream {
+            attempt
+                .fact("Ahead", status.ahead.to_string())
+                .fact("Behind", status.behind.to_string())
+        } else {
+            attempt.fact("Publishing to", format!("origin/{branch}"))
+        };
         self.op_notify(
-            t("git.sync"),
+            attempt,
             Some(t("git.synced")),
             true,
             false,
@@ -969,13 +1013,22 @@ impl GitPage {
 
     fn switch_branch(&mut self, name: String, cx: &mut Context<Self>) {
         self.close_branches(cx);
-        self.op(
-            t("git.branch.switch"),
-            false,
-            false,
-            cx,
-            move |root| async move { git::switch(&root, &name).await },
-        );
+        let mut to = name.clone();
+        if let Some(remote) = self
+            .branches
+            .iter()
+            .find(|b| b.name == name)
+            .and_then(|b| b.remote.as_deref())
+        {
+            to.push_str(&format!(" (remote-only, {remote}/{name})"));
+        }
+        let attempt = Attempt::new(t("git.branch.switch"))
+            .fact("Command", format!("git switch {name}"))
+            .fact("From branch", self.current_branch())
+            .fact("To branch", to);
+        self.op(attempt, false, false, cx, move |root| async move {
+            git::switch(&root, &name).await
+        });
     }
 
     fn create_branch(&mut self, cx: &mut Context<Self>) {
@@ -984,13 +1037,13 @@ impl GitPage {
             return;
         }
         self.close_branches(cx);
-        self.op(
-            t("git.branch.create"),
-            false,
-            false,
-            cx,
-            move |root| async move { git::create_branch(&root, &name).await },
-        );
+        let attempt = Attempt::new(t("git.branch.create"))
+            .fact("Command", format!("git switch -c {name}"))
+            .fact("From branch", self.current_branch())
+            .fact("New branch", name.as_str());
+        self.op(attempt, false, false, cx, move |root| async move {
+            git::create_branch(&root, &name).await
+        });
     }
 
     fn stash_push(&mut self, cx: &mut Context<Self>) {
@@ -1000,29 +1053,38 @@ impl GitPage {
         }
         let message = self.stash_input.read(cx).value().trim().to_string();
         self.stash_input.update(cx, |i, cx| i.set_value("", cx));
-        self.op(t("git.stash"), false, false, cx, move |root| async move {
+        let attempt = Attempt::new(t("git.stash"))
+            .fact("Command", "git stash push -u")
+            .fact("Branch", self.current_branch())
+            .fact("Stash message", message.as_str());
+        self.op(attempt, false, false, cx, move |root| async move {
             git::stash_push(&root, &message).await
         });
     }
 
+    fn stash_attempt(&self, key: &str, verb: &str, index: usize) -> Attempt {
+        let message = self.stashes.iter().find(|s| s.index == index);
+        Attempt::new(t(key))
+            .fact("Command", format!("git stash {verb} stash@{{{index}}}"))
+            .fact("Branch", self.current_branch())
+            .fact(
+                "Stash message",
+                message.map(|s| s.message.as_str()).unwrap_or_default(),
+            )
+    }
+
     fn stash_apply(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.op(
-            t("git.stash.apply"),
-            false,
-            false,
-            cx,
-            move |root| async move { git::stash_apply(&root, index).await },
-        );
+        let attempt = self.stash_attempt("git.stash.apply", "apply", index);
+        self.op(attempt, false, false, cx, move |root| async move {
+            git::stash_apply(&root, index).await
+        });
     }
 
     fn stash_pop(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.op(
-            t("git.stash.pop"),
-            false,
-            false,
-            cx,
-            move |root| async move { git::stash_pop(&root, index).await },
-        );
+        let attempt = self.stash_attempt("git.stash.pop", "pop", index);
+        self.op(attempt, false, false, cx, move |root| async move {
+            git::stash_pop(&root, index).await
+        });
     }
 
     fn ask_stash_drop(&mut self, stash: Stash, cx: &mut Context<Self>) {
@@ -1035,13 +1097,10 @@ impl GitPage {
         confirm::ask(cx, options, move |answer, _, cx| {
             if answer == Some(true) {
                 page.update(cx, |this, cx| {
-                    this.op(
-                        t("git.stash.drop"),
-                        false,
-                        false,
-                        cx,
-                        move |root| async move { git::stash_drop(&root, stash.index).await },
-                    );
+                    let attempt = this.stash_attempt("git.stash.drop", "drop", stash.index);
+                    this.op(attempt, false, false, cx, move |root| async move {
+                        git::stash_drop(&root, stash.index).await
+                    });
                 });
             }
         });
@@ -1056,13 +1115,18 @@ impl GitPage {
         }
         self.busy = true;
         self.failure = None;
+        let Attempt { label: op, facts } = Attempt::new(t("git.init")).fact("Command", "git init");
         cx.spawn(async move |this, cx| {
-            let result = runtime::run(async move { git::init(&path).await }).await;
+            let result = runtime::run(async move {
+                git::with_context(git::init(&path).await, &path, &facts).await
+            })
+            .await;
             this.update(cx, |this, cx| {
                 this.busy = false;
-                if let Err(output) = result {
-                    let op = t("git.init");
-                    toast::error_detail(cx, t_args("git.failed", &[("op", &op)]), &output);
+                if let Err((output, context)) = result {
+                    let text = t_args("git.failed", &[("op", &op)]);
+                    let detail = format!("{}\n\n{context}", git::clip(&output));
+                    toast::error_detail(cx, text, &detail);
                     this.failure = Some(Failure { op, output });
                 }
                 this.refresh(cx);

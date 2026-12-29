@@ -81,8 +81,16 @@ pub fn accept(stores: &Stores, project: &Project, task: tasks::Task, cx: &mut Ap
         let merge = match (worktree_of(&project, &task), plan.branch) {
             (Some(wt), Some(branch)) => {
                 let (repo, title) = (project.path.clone(), task.title.clone());
+                let id = task.id.clone();
                 let result = runtime::run(async move {
-                    integrate(&repo, &wt, &branch, &title)
+                    let merged = integrate(&repo, &wt, &branch, &title).await;
+                    let facts = [
+                        ("Task", id),
+                        ("Merging branch", branch.clone()),
+                        ("Into branch", wt.branch.clone()),
+                        ("Main repository", repo.display().to_string()),
+                    ];
+                    git::with_context(merged, &wt.path, &facts)
                         .await
                         .map(|m| (m, branch))
                 })
@@ -92,7 +100,10 @@ pub fn accept(stores: &Stores, project: &Project, task: tasks::Task, cx: &mut Ap
             _ => None,
         };
         cx.update(|cx| match merge {
-            Some(Err(e)) => toast::error(cx, t_args("office.review.failed", &[("error", &e)])),
+            Some(Err((e, context))) => {
+                let text = t_args("office.review.failed", &[("error", &e)]);
+                toast::error_detail(cx, text, &context);
+            }
             Some(Ok((Merged::Conflict(files), branch))) => {
                 if tasks::send_back(&project.path, &task.id).is_err() {
                     return;
