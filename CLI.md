@@ -197,19 +197,26 @@ Manage a project's custom commands and default shell (the commands section of th
 | Command | Does |
 | --- | --- |
 | `agentory commands list` | Custom commands, then detected ones (package.json, Cargo.toml, pyproject, Makefile, ...) |
-| `agentory commands add NAME --command CMD [--shell S]` | Add a custom command; the id is derived from the name and made unique |
-| `agentory commands set ID [--name N] [--command CMD] [--shell S] [--clear-shell]` | Edit a custom command |
+| `agentory commands add NAME --command CMD [--shell S] [--model M] [--effort E]` | Add a custom command; the id is derived from the name and made unique |
+| `agentory commands set ID [--name N] [--command CMD] [--shell S] [--clear-shell] [--model M] [--effort E]` | Edit a custom command |
 | `agentory commands rm ID [--yes]` | Remove a custom command (`--yes` required on a terminal) |
 | `agentory commands shell [NAME\|--clear]` | Read, set or clear the project's default shell |
 
 Shell values are the ids available on this machine: `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` on Windows, `shell` elsewhere. Others fail with error code `invalid` and the allowed list.
 
-`list` JSON: an array of `{"id", "name", "command", "shell", "source"}` where `source` is `custom` or `detected`. Detected commands have `id: null` and are read-only.
+A command that starts with a slash command, such as `/deploy --prod` or `/plugin:skill`, and has no shell of its own runs in a new Claude session instead of a terminal, with the whole line submitted. The project's default shell does not change this; `--shell` does. A first word with a second `/`, such as `/usr/bin/env`, is a path and runs in a terminal.
+
+Such a command can name the model (`fable`, `opus`, `sonnet`, `haiku`) and effort (`low`, `medium`, `high`, `xhigh`, `max`) its session starts with. Without them, or after `--model default` or `--effort default`, Claude Code's settings decide. Passing either for a terminal command fails with `invalid`, and `set` drops them when it turns a command into a terminal one.
+
+Git Bash rewrites an argument that starts with `/` into a Windows path, so there put `MSYS_NO_PATHCONV=1` in front of `agentory commands add` or `set`.
+
+`list` JSON: an array of `{"id", "name", "command", "shell", "model", "effort", "source"}` where `source` is `custom` or `detected`. Detected commands have `id: null` and are read-only.
 
 Errors (all exit `2`): `not_registered` (directory is not inside a registered project), `not_found` (no custom command with that id), `read_only` (the id given is a detected command), `invalid`, `usage`, `confirm_required`.
 
 ```sh
 agentory commands add "Dev server" --command "npm run dev" --shell pwsh
+agentory commands add "Deploy" --command "/deploy --prod" --model opus --effort high   # runs in Claude
 agentory commands set dev-server --clear-shell
 agentory commands shell git-bash
 agentory commands rm dev-server --yes
@@ -240,7 +247,7 @@ agentory project name --clear --project ~/code/my-app
 
 ### Extras
 
-Extras are the rows under a project's `EXTRAS` header in the sidebar: the pages and COMMANDS. Folding them leaves only the sessions.
+Extras are the page rows under a project's `EXTRAS` header in the sidebar. Folding them leaves COMMANDS and the sessions.
 
 | Command | Does |
 | --- | --- |
@@ -286,7 +293,7 @@ Drives the running app. It works only inside the [voice orchestrator](adr/0034-v
 | `agentory app session list\|show\|new\|prompt\|select\|close` | Read, start, prompt, switch and close sessions. |
 | `agentory app session approve\|deny\|answer` | Answer another agent's dialog. |
 | `agentory app skill list\|search\|install\|enable\|disable\|remove` | Manage a project's skills. |
-| `agentory app command list\|run\|stop` | Run custom and detected commands in a terminal. |
+| `agentory app command list\|run\|stop` | Run custom and detected commands in a terminal. A custom [slash command](#agentory-commands) starts an agent session instead. |
 | `agentory app terminal open [--project P] [--shell S]` | Open a terminal (`pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` or `shell`) and wait for its prompt. Without `--shell`, the project's default or the last used one. |
 | `agentory app terminal run ID TEXT` | Type one command line at an empty prompt. |
 | `agentory app terminal send ID TEXT` | Type one line to answer what a running program asks. |
