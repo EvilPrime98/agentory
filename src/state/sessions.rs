@@ -13,7 +13,7 @@ use crate::backend::git::{self, Merged, Worktree};
 use crate::backend::spm;
 use crate::backend::transcripts;
 use crate::i18n::{t, t_args};
-use crate::model::{HookEvent, Project, SessionStatus, new_id};
+use crate::model::{HookEvent, LaunchFlags, Project, SessionStatus, new_id};
 use crate::platform::hooks::{self, Decision};
 use crate::platform::pty::{self, SpawnSpec};
 use crate::platform::shells::{self, Shell};
@@ -352,7 +352,17 @@ impl SessionsStore {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.start_resuming(
-            project, id, worktree, kind, prefs, input, None, None, false, false, cx,
+            project,
+            id,
+            worktree,
+            kind,
+            prefs,
+            input,
+            LaunchFlags::default(),
+            None,
+            false,
+            false,
+            cx,
         )
     }
 
@@ -365,7 +375,7 @@ impl SessionsStore {
         kind: SessionKind,
         prefs: &Prefs,
         input: Option<String>,
-        model: Option<String>,
+        flags: LaunchFlags,
         resume_id: Option<String>,
         fork: bool,
         bare: bool,
@@ -409,9 +419,11 @@ impl SessionsStore {
                 args.push("--append-system-prompt".to_string());
                 args.push(crate::cli::AGENT_PROMPT.to_string());
             }
-            if let Some(model) = model {
-                args.push("--model".to_string());
-                args.push(model);
+            for (flag, value) in [("--model", flags.model), ("--effort", flags.effort)] {
+                if let Some(value) = value {
+                    args.push(flag.to_string());
+                    args.push(value);
+                }
             }
             if let Some(resume) = &resume_id {
                 args.push("--resume".to_string());
@@ -1087,24 +1099,24 @@ pub fn begin_new(project_id: &str, cx: &mut App) {
 
 /// `begin_new`, with `input` typed (not submitted) into the new agent's prompt.
 pub fn begin_new_input(project_id: &str, input: Option<String>, cx: &mut App) {
-    begin_new_on(project_id, input, None, cx);
+    begin_new_on(project_id, input, LaunchFlags::default(), cx);
 }
 
-pub fn begin_new_on(project_id: &str, input: Option<String>, model: Option<String>, cx: &mut App) {
+pub fn begin_new_on(project_id: &str, input: Option<String>, flags: LaunchFlags, cx: &mut App) {
     let stores = cx.global::<Stores>().clone();
     let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
         return;
     };
     if !project.is_git_repo() {
-        launch(stores, project, false, input, model, cx);
+        launch(stores, project, false, input, flags, cx);
         return;
     }
     if let Some(worktree) = project.use_worktree {
-        launch(stores, project, worktree, input, model, cx);
+        launch(stores, project, worktree, input, flags, cx);
         return;
     }
     if !stores.prefs.read(cx).prefs.ask_worktree {
-        launch(stores, project, false, input, model, cx);
+        launch(stores, project, false, input, flags, cx);
         return;
     }
     let options = ConfirmOptions::new(
@@ -1126,7 +1138,7 @@ pub fn begin_new_on(project_id: &str, input: Option<String>, model: Option<Strin
                 p.set_use_worktree(&project.id, Some(worktree), cx)
             });
         }
-        launch(stores, project, worktree, input, model, cx);
+        launch(stores, project, worktree, input, flags, cx);
     });
 }
 
@@ -1137,7 +1149,7 @@ pub fn begin_new_with(project_id: &str, worktree: bool, cx: &mut App) {
         return;
     };
     let worktree = worktree && project.is_git_repo();
-    launch(stores, project, worktree, None, None, cx);
+    launch(stores, project, worktree, None, LaunchFlags::default(), cx);
 }
 
 pub fn begin_bare(project_id: &str, cx: &mut App) {
@@ -1145,7 +1157,8 @@ pub fn begin_bare(project_id: &str, cx: &mut App) {
     let Some(project) = stores.projects.read(cx).get(project_id).cloned() else {
         return;
     };
-    spawn_session(&stores, &project, new_id("s"), None, None, None, true, cx);
+    let flags = LaunchFlags::default();
+    spawn_session(&stores, &project, new_id("s"), None, None, flags, true, cx);
 }
 
 /// Resume Claude session `resume_id` in `cwd` as a new agent session, or focus the one already
@@ -1188,7 +1201,7 @@ pub fn resume(resume_id: &str, cwd: PathBuf, fallback_id: &str, cx: &mut App) ->
             SessionKind::Agent,
             &prefs,
             None,
-            None,
+            LaunchFlags::default(),
             Some(resume_id.to_string()),
             false,
             transcripts::is_bare(resume_id),
@@ -1235,7 +1248,7 @@ pub fn fork(id: &str, cx: &mut App) {
             SessionKind::Agent,
             &prefs,
             None,
-            None,
+            LaunchFlags::default(),
             Some(claude_id),
             true,
             bare,
@@ -1549,9 +1562,9 @@ pub fn begin_upstream_update(tag: String, cx: &mut App) {
 
 /// Start an agent in an explicit mode and return its id. A worktree is created first, so the
 /// session may appear only some time later.
-pub fn start_agent(project: Project, worktree: bool, cx: &mut App) -> String {
+pub fn start_agent(project: Project, worktree: bool, flags: LaunchFlags, cx: &mut App) -> String {
     let stores = cx.global::<Stores>().clone();
-    launch(stores, project, worktree, None, None, cx)
+    launch(stores, project, worktree, None, flags, cx)
 }
 
 fn launch(
@@ -1559,13 +1572,13 @@ fn launch(
     project: Project,
     worktree: bool,
     input: Option<String>,
-    model: Option<String>,
+    flags: LaunchFlags,
     cx: &mut App,
 ) -> String {
     let id = new_id("s");
     let launched = id.clone();
     if !worktree {
-        spawn_session(&stores, &project, id, None, input, model, false, cx);
+        spawn_session(&stores, &project, id, None, input, flags, false, cx);
         return launched;
     }
     toast::success(cx, t("sessions.worktree.creating"));
@@ -1585,7 +1598,7 @@ fn launch(
         })
         .await;
         cx.update(|cx| match result {
-            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, model, false, cx),
+            Ok(wt) => spawn_session(&stores, &project, id, Some(wt), input, flags, false, cx),
             Err((e, context)) => {
                 let text = t_args("sessions.worktree.failed", &[("error", &e)]);
                 toast::error_detail(cx, text, &context);
@@ -1603,7 +1616,7 @@ fn spawn_session(
     id: String,
     worktree: Option<Worktree>,
     input: Option<String>,
-    model: Option<String>,
+    flags: LaunchFlags,
     bare: bool,
     cx: &mut App,
 ) {
@@ -1611,7 +1624,7 @@ fn spawn_session(
     let result = stores.sessions.update(cx, |s, cx| {
         let kind = SessionKind::Agent;
         s.start_resuming(
-            project, id, worktree, kind, &prefs, input, model, None, false, bare, cx,
+            project, id, worktree, kind, &prefs, input, flags, None, false, bare, cx,
         )
     });
     if let Err(e) = result {

@@ -684,6 +684,7 @@
   "commands.name_placeholder": "Servidor de desarrollo",
   "commands.command": "Comando",
   "commands.command_placeholder": "npm run dev",
+  "commands.runs_in_agent": "Se ejecuta en una sesión nueva de Claude",
   "commands.shell": "Shell",
   "commands.shell_default": "Por defecto",
   "commands.default_shell": "Shell predeterminada",

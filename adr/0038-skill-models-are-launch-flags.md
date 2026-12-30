@@ -22,3 +22,7 @@ that one and Run passes it, so the whole session starts on it.
 Claude Code applies the field to the turn that runs `/skill`, over `--model`. So another choice for
 such a skill takes effect after that turn only, and the selector's tooltip says so. This was seen
 with Claude Code 2.1.358 in an interactive session. Headless mode (`claude -p`) ignored the field.
+
+A custom command that is a slash command has its own model and effort, saved with the command and
+passed as `--model` and `--effort`. It does not follow the choice made for that skill on the Skills
+page, and the limits above about the session and the skill's own `model` hold for it too.

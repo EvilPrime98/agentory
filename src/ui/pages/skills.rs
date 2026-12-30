@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::backend::skill_draft::{SkillDraft, collapse_whitespace};
 use crate::i18n::{t, t_args};
-use crate::model::{MODEL_CHOICES, skill_model_entry};
+use crate::model::{LaunchFlags, MODEL_CHOICES, skill_model_entry};
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::prefs::BARE_EFFORTS;
@@ -1164,8 +1164,11 @@ impl SkillsPage {
                                 gpui::SharedString::from(format!("play-skill-{name}")),
                                 Icon::Play,
                                 cx.listener(move |_, _, _, cx| {
-                                    let model = model.clone();
-                                    sessions::begin_new_on(&pid, Some(input.clone()), model, cx);
+                                    let flags = LaunchFlags {
+                                        model: model.clone(),
+                                        ..Default::default()
+                                    };
+                                    sessions::begin_new_on(&pid, Some(input.clone()), flags, cx);
                                     cx.emit(Navigate(Route::Sessions));
                                 }),
                             )

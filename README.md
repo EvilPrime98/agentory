@@ -30,7 +30,8 @@ one is waiting on you. Agentory puts them in one place and tells you.
 - **Project sidebar with live status.** Sessions are grouped under their project, and a status dot
   shows whether each one is working, waiting for input, or done. The eye button on the sidebar
   hides the page rows (Skills, Settings, Docs, Git, GitHub, Workflows, Graphify, Office, History) you
-  don't use. The `EXTRAS` header above those rows folds them for one project, leaving its sessions.
+  don't use. The `EXTRAS` header above those rows folds them for one project, leaving its commands
+  and sessions.
 - **Worktree isolation.** Start a session in a fresh `git worktree` on its own branch
   (`agentory/<id>`) so parallel agents never step on each other's files.
 - **Skills, managed per project.** A built-in skills page reads `spm.json` and `.claude/skills`,

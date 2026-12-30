@@ -684,6 +684,7 @@
   "commands.name_placeholder": "Dev server",
   "commands.command": "Command",
   "commands.command_placeholder": "npm run dev",
+  "commands.runs_in_agent": "Runs in a new Claude session",
   "commands.shell": "Shell",
   "commands.shell_default": "Default",
   "commands.default_shell": "Default shell",
