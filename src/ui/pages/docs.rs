@@ -8,7 +8,7 @@ use gpui::{
 
 use super::skills::{card, icon_button, muted_note, row_base};
 use crate::i18n::{t, t_args};
-use crate::model::Folder;
+use crate::model::{Folder, LaunchFlags};
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::sessions;
@@ -274,7 +274,11 @@ impl DocsPage {
             // Enter, so the prefilled mention is submitted.
             input.push('\r');
         }
-        sessions::begin_new_on(&self.project_id, Some(input), model, cx);
+        let flags = LaunchFlags {
+            model,
+            ..Default::default()
+        };
+        sessions::begin_new_on(&self.project_id, Some(input), flags, cx);
         cx.emit(Navigate(Route::Sessions));
     }
 

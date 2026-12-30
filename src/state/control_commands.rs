@@ -8,7 +8,7 @@ use crate::backend::{scripts, transcripts};
 use crate::cli::app::{self, Command};
 use crate::control::{Op, Reply, Request};
 use crate::i18n::{t, t_args};
-use crate::model::{Project, SessionStatus};
+use crate::model::{LaunchFlags, Project, SessionStatus};
 use crate::platform::shells;
 use crate::route::Route;
 use crate::runtime;
@@ -485,13 +485,24 @@ fn session_show(id: &str, cx: &App) -> Res {
 
 fn session_new(wanted: Option<&str>, prompt: Option<String>, worktree: bool, cx: &mut App) -> Res {
     let project = project(wanted, cx)?;
+    let (id, worktree) = new_agent(project, prompt, worktree, LaunchFlags::default(), cx)?;
+    pretty(json!({ "id": id, "worktree": worktree }))
+}
+
+fn new_agent(
+    project: Project,
+    prompt: Option<String>,
+    worktree: bool,
+    flags: LaunchFlags,
+    cx: &mut App,
+) -> Result<(String, bool), String> {
     let prompt = prompt.as_deref().map(clean_prompt).transpose()?;
     // The dialog asking about worktrees would stall a voice request.
     let worktree = (worktree || project.use_worktree == Some(true)) && project.is_git_repo();
     let projects = cx.global::<Stores>().projects.clone();
     projects.update(cx, |p, cx| p.select(&project.id, cx));
     let name = project.display_name().to_string();
-    let id = sessions::start_agent(project, worktree, cx);
+    let id = sessions::start_agent(project, worktree, flags, cx);
     show(Route::Sessions, cx);
     if !worktree && target(&id, cx).is_err() {
         return Err("the session could not be started".into());
@@ -500,7 +511,7 @@ fn session_new(wanted: Option<&str>, prompt: Option<String>, worktree: bool, cx:
     if let Some(text) = prompt {
         prompt_when_ready(id.clone(), name, text, cx);
     }
-    pretty(json!({ "id": id, "worktree": worktree }))
+    Ok((id, worktree))
 }
 
 fn session_prompt(id: &str, text: &str, cx: &mut App) -> Res {

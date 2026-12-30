@@ -35,6 +35,12 @@ impl GitAuthor {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchFlags {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// A folder the user added to the sidebar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
