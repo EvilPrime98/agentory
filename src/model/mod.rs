@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::state::prefs::BARE_EFFORTS;
+
 pub const GLOBAL_ID: &str = "global";
 
 /// Models a session can start on. The first means "not set": Claude Code's settings decide.
@@ -170,6 +172,36 @@ pub struct CustomCommand {
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl CustomCommand {
+    /// A first word with a second `/` is a path.
+    pub fn agent_line(&self) -> Option<&str> {
+        let line = self.command.trim();
+        let name = line.split_whitespace().next()?.strip_prefix('/')?;
+        (self.shell.is_none() && !name.is_empty() && !name.contains('/')).then_some(line)
+    }
+
+    pub fn launch_flags(&self) -> LaunchFlags {
+        let offered = |saved: &Option<String>, choices: &[&str]| {
+            saved.clone().filter(|v| choices[1..].contains(&v.as_str()))
+        };
+        LaunchFlags {
+            model: offered(&self.model, &MODEL_CHOICES),
+            effort: offered(&self.effort, &BARE_EFFORTS),
+        }
+    }
+
+    pub fn drop_unused_flags(&mut self) {
+        if self.agent_line().is_none() {
+            self.model = None;
+            self.effort = None;
+        }
+    }
 }
 
 impl Project {
@@ -476,6 +508,49 @@ mod tests {
         );
         assert_eq!(HookEvent::Notification.status(), SessionStatus::NeedsInput);
         assert_eq!(HookEvent::parse("nope"), None);
+    }
+
+    #[test]
+    fn only_slash_commands_without_a_shell_run_in_an_agent() {
+        let custom = |command: &str, shell: Option<&str>| CustomCommand {
+            id: "c".into(),
+            name: "c".into(),
+            command: command.into(),
+            shell: shell.map(str::to_string),
+            model: Some("opus".into()),
+            effort: Some("huge".into()),
+        };
+        for (command, line) in [
+            ("/skill", "/skill"),
+            ("/skill --flag value", "/skill --flag value"),
+            ("/plugin:skill", "/plugin:skill"),
+            ("  /skill  ", "/skill"),
+        ] {
+            assert_eq!(
+                custom(command, None).agent_line(),
+                Some(line),
+                "{command:?}"
+            );
+        }
+        for command in [
+            "/",
+            "/ x",
+            "/usr/bin/env",
+            "//server/share",
+            "npm run dev",
+            "",
+        ] {
+            assert_eq!(custom(command, None).agent_line(), None, "{command:?}");
+        }
+        assert_eq!(custom("/skill", Some("pwsh")).agent_line(), None);
+
+        let flags = custom("/skill", None).launch_flags();
+        assert_eq!(flags.model.as_deref(), Some("opus"));
+        assert_eq!(flags.effort, None);
+
+        let mut terminal = custom("npm run dev", None);
+        terminal.drop_unused_flags();
+        assert_eq!((terminal.model, terminal.effort), (None, None));
     }
 }
 

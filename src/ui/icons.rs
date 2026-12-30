@@ -24,6 +24,7 @@ macro_rules! icons {
 }
 
 icons! {
+    Agent => "agent",
     Arc => "arc",
     ArrowUp => "arrow-up",
     Branch => "branch",

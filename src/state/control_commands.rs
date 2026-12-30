@@ -845,9 +845,14 @@ fn command_run(wanted_command: &str, wanted: Option<&str>, cx: &mut App) -> Res 
     let custom = project
         .commands
         .iter()
-        .find(|c| c.id == wanted_command || c.name.to_lowercase() == lower)
-        .map(|c| (c.command.clone(), c.shell.clone()));
+        .find(|c| c.id == wanted_command || c.name.to_lowercase() == lower);
+    let agent = custom.and_then(|c| Some((c.agent_line()?.to_string(), c.launch_flags())));
+    if let Some((line, flags)) = agent {
+        let (id, _) = new_agent(project, Some(line), false, flags, cx)?;
+        return pretty(json!({ "session": id }));
+    }
     let (line, shell) = custom
+        .map(|c| (c.command.clone(), c.shell.clone()))
         .or_else(|| {
             scripts::detect_visible(&project.path, &project.hidden_detected)
                 .into_iter()

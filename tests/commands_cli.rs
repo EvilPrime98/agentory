@@ -177,3 +177,41 @@ fn shell_validation_and_default_shell() {
     assert!(json_out(&out)["shell"].is_null());
     assert!(stored(&env).get("defaultShell").is_none());
 }
+
+#[test]
+fn a_slash_command_is_stored_as_typed_with_no_shell() {
+    let env = setup("slash");
+    let out = agentory(&env, &["add", "Deploy", "--command", "/skill --flag"]);
+    assert!(out.status.success());
+    let saved = &stored(&env)["commands"][0];
+    assert_eq!(saved["command"], "/skill --flag");
+    assert!(saved.get("shell").is_none());
+}
+
+#[test]
+fn only_a_slash_command_takes_a_model_and_effort() {
+    let env = setup("flags");
+    let flags = ["--model", "opus", "--effort", "high"];
+    let add = ["add", "Deploy", "--command", "/deploy"];
+    assert!(
+        agentory(&env, &[&add[..], &flags].concat())
+            .status
+            .success()
+    );
+    assert_eq!(stored(&env)["commands"][0]["model"], "opus");
+    assert_eq!(stored(&env)["commands"][0]["effort"], "high");
+
+    let out = agentory(&env, &["set", "deploy", "--model", "default"]);
+    assert!(out.status.success());
+    assert!(stored(&env)["commands"][0].get("model").is_none());
+
+    let out = agentory(&env, &["set", "deploy", "--effort", "huge"]);
+    assert_eq!(error(&out)["code"], "invalid");
+
+    let out = agentory(&env, &["set", "deploy", "--command", "npm run deploy"]);
+    assert!(out.status.success());
+    assert!(stored(&env)["commands"][0].get("effort").is_none());
+
+    let out = agentory(&env, &["set", "deploy", "--model", "opus"]);
+    assert_eq!(error(&out)["code"], "invalid");
+}

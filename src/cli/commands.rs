@@ -7,8 +7,9 @@ use super::workflow::take_value;
 use super::{SettingError, err, pretty, take_flag};
 use crate::backend::scripts;
 use crate::backend::workflow::slugify;
-use crate::model::{CustomCommand, Project};
+use crate::model::{CustomCommand, MODEL_CHOICES, Project};
 use crate::platform::shells;
+use crate::state::prefs::BARE_EFFORTS;
 use crate::state::projects;
 
 type Res<T> = Result<T, SettingError>;
@@ -85,8 +86,37 @@ fn check_shell(id: &str) -> Res<()> {
 
 fn custom_json(c: &CustomCommand) -> Value {
     json!({
-        "id": c.id, "name": c.name, "command": c.command, "shell": c.shell, "source": "custom",
+        "id": c.id, "name": c.name, "command": c.command, "shell": c.shell,
+        "model": c.model, "effort": c.effort, "source": "custom",
     })
+}
+
+fn take_choice(rest: &mut Vec<&str>, flag: &str, choices: &[&str]) -> Res<Option<Option<String>>> {
+    let Some(value) = take_value(rest, flag)? else {
+        return Ok(None);
+    };
+    if value == "default" {
+        return Ok(Some(None));
+    }
+    if choices[1..].contains(&value.as_str()) {
+        return Ok(Some(Some(value)));
+    }
+    let mut allowed = vec!["default".to_string()];
+    allowed.extend(choices[1..].iter().map(|c| c.to_string()));
+    Err(SettingError {
+        code: "invalid",
+        message: format!("unknown value `{value}` for {flag}"),
+        allowed,
+    })
+}
+
+fn check_flags(command: &CustomCommand, passed: bool) -> Res<()> {
+    if passed && command.agent_line().is_none() {
+        return Err(invalid(
+            "--model and --effort apply only to a slash command with no shell".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn unique_id(project: &Project, name: &str) -> String {
@@ -136,7 +166,7 @@ fn list(project: &Project, json: bool) -> String {
         items.extend(detected.iter().map(|d| {
             json!({
                 "id": null, "name": d.label, "command": d.command, "shell": null,
-                "source": "detected",
+                "model": null, "effort": null, "source": "detected",
             })
         }));
         return pretty(&Value::Array(items));
@@ -145,11 +175,12 @@ fn list(project: &Project, json: bool) -> String {
         .commands
         .iter()
         .map(|c| {
-            let shell = c
-                .shell
-                .as_deref()
-                .map_or(String::new(), |s| format!(" [{s}]"));
-            format!("{}  {}: {}{shell}  (custom)", c.id, c.name, c.command)
+            let tags: String = [&c.shell, &c.model, &c.effort]
+                .into_iter()
+                .flatten()
+                .map(|v| format!(" [{v}]"))
+                .collect();
+            format!("{}  {}: {}{tags}  (custom)", c.id, c.name, c.command)
         })
         .collect();
     lines.extend(
@@ -163,6 +194,8 @@ fn list(project: &Project, json: bool) -> String {
 fn add(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Res<String> {
     let command = take_value(rest, "--command")?;
     let shell = take_value(rest, "--shell")?;
+    let model = take_choice(rest, "--model", &MODEL_CHOICES)?.flatten();
+    let effort = take_choice(rest, "--effort", &BARE_EFFORTS)?.flatten();
     reject_flags("add", rest)?;
     let [name] = rest.as_slice() else {
         return Err(usage("wrong number of arguments for `add`"));
@@ -186,7 +219,10 @@ fn add(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Res<
         name: name.to_string(),
         command: command.to_string(),
         shell,
+        model,
+        effort,
     };
+    check_flags(&new, new.model.is_some() || new.effort.is_some())?;
     project.commands.push(new.clone());
     save(all)?;
     Ok(done(&new, "added", json))
@@ -197,13 +233,21 @@ fn set(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Res<
     let command = take_value(rest, "--command")?;
     let shell = take_value(rest, "--shell")?;
     let clear_shell = take_flag(rest, "--clear-shell");
+    let model = take_choice(rest, "--model", &MODEL_CHOICES)?;
+    let effort = take_choice(rest, "--effort", &BARE_EFFORTS)?;
     reject_flags("set", rest)?;
     let [id] = rest.as_slice() else {
         return Err(usage("wrong number of arguments for `set`"));
     };
-    if name.is_none() && command.is_none() && shell.is_none() && !clear_shell {
+    if name.is_none()
+        && command.is_none()
+        && shell.is_none()
+        && !clear_shell
+        && model.is_none()
+        && effort.is_none()
+    {
         return Err(usage(
-            "nothing to change: pass --name, --command, --shell or --clear-shell",
+            "nothing to change: pass --name, --command, --shell, --clear-shell, --model or --effort",
         ));
     }
     if shell.is_some() && clear_shell {
@@ -237,6 +281,15 @@ fn set(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Res<
     if shell.is_some() {
         cmd.shell = shell;
     }
+    let passed = matches!(model, Some(Some(_))) || matches!(effort, Some(Some(_)));
+    if let Some(v) = model {
+        cmd.model = v;
+    }
+    if let Some(v) = effort {
+        cmd.effort = v;
+    }
+    check_flags(cmd, passed)?;
+    cmd.drop_unused_flags();
     let updated = cmd.clone();
     save(all)?;
     Ok(done(&updated, "updated", json))
@@ -342,8 +395,9 @@ pub fn help_text() -> String {
      added in the app, never by the CLI. The running app reloads changes.\n\n\
      USAGE:\n  \
      agentory commands list                           custom commands, then detected ones (read-only)\n  \
-     agentory commands add NAME --command CMD [--shell S]\n  \
+     agentory commands add NAME --command CMD [--shell S] [--model M] [--effort E]\n  \
      agentory commands set ID [--name N] [--command CMD] [--shell S] [--clear-shell]\n  \
+     \x20                        [--model M] [--effort E]\n  \
      agentory commands rm ID|LABEL [--yes]            a detected command is hidden, not deleted\n  \
      agentory commands restore                        show every hidden detected command again\n  \
      agentory commands shell [NAME|--clear]           read, set or clear the default shell\n\n\
@@ -354,6 +408,9 @@ pub fn help_text() -> String {
      Shell values are the ids available on this machine (pwsh, powershell, cmd, git-bash, wsl on \
      Windows; shell elsewhere). Detected commands (package.json, Cargo.toml, ...) have no id: \
      remove them by label (e.g. rm 'cargo build'); they cannot be edited.\n\n\
+     A command that is a slash command (e.g. '/deploy --prod') and has no --shell runs in a new \
+     Claude session instead of a terminal. --model (fable, opus, sonnet, haiku) and --effort \
+     (low, medium, high, xhigh, max) apply to that session only; `default` clears them.\n\n\
      Errors go to stderr with a non-zero exit code (1 file error, 2 bad usage or value, including \
      not_registered, not_found and read_only)."
         .to_string()

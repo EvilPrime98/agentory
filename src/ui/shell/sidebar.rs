@@ -1126,15 +1126,40 @@ impl Sidebar {
             for c in custom {
                 let (run_pid, edit_pid, del_pid) = (pid.clone(), pid.clone(), pid.clone());
                 let (line, shell) = (c.command.clone(), c.shell.clone());
+                let agent_input = c.agent_line().map(|line| format!("{line}\r"));
+                let flags = c.launch_flags();
+                let agent_mark = agent_input.is_some().then(|| {
+                    div()
+                        .id(SharedString::from(format!("command-agent-{pid}-{}", c.id)))
+                        .flex_none()
+                        .child(small_icon(Icon::Agent))
+                        .tooltip(tooltip(t("commands.runs_in_agent")))
+                });
                 let (del_id, cid) = (c.id.clone(), c.id.clone());
                 let edited = c.clone();
                 body = body.child(
                     command_row(format!("command-custom-{pid}-{cid}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.show_project(&run_pid, cx);
-                            sessions::begin_command(&run_pid, &line, shell.as_deref(), cx);
+                            match &agent_input {
+                                Some(input) => {
+                                    let (input, flags) = (Some(input.clone()), flags.clone());
+                                    sessions::begin_new_on(&run_pid, input, flags, cx)
+                                }
+                                None => {
+                                    sessions::begin_command(&run_pid, &line, shell.as_deref(), cx);
+                                }
+                            }
                         }))
-                        .child(icon(Icon::Play, px(14.0)).text_color(theme::accent()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(icon(Icon::Play, px(14.0)).text_color(theme::accent()))
+                                .children(agent_mark),
+                        )
                         .child(row_label(c.name.clone()).flex_1())
                         .child(
                             div()
