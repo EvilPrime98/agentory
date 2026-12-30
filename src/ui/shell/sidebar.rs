@@ -481,9 +481,6 @@ impl Sidebar {
         self.stores.projects.update(cx, |p, cx| {
             p.set_extras_collapsed(project_id, !fold.open(), cx)
         });
-        if !fold.open() {
-            self.close_default_shell_menu(project_id, cx);
-        }
         rerender_after(fold, cx);
     }
 
@@ -1261,18 +1258,18 @@ impl Sidebar {
             .filter_map(|(id, label)| Some((*id, *label, page_target(id, &project.id)?)))
             .collect();
         let page_rows = pages.len() as f32;
-        let has_extras = page_rows > 0.0 || shown("commands");
+        let has_extras = page_rows > 0.0;
         let extras_open = !project.extras_collapsed;
         let extras_fold = self.extras_folds.get(&project.id).copied();
         let extras_anim = extras_fold.filter(|f| f.running());
         let extras_body = has_extras && (extras_open || extras_anim.is_some());
-        let commands =
-            (extras_body && shown("commands")).then(|| self.commands_section(project, cx));
+        let extras_body_h = ROW_H * page_rows;
+        let commands = shown("commands").then(|| self.commands_section(project, cx));
         let commands_h = commands.as_ref().map_or(0.0, |(_, h)| *h);
-        let extras_body_h = ROW_H * page_rows + commands_h;
 
         let full_h = if has_extras { ROW_H } else { 0.0 }
             + if extras_body { extras_body_h } else { 0.0 }
+            + commands_h
             + if sessions.is_empty() {
                 0.0
             } else {
@@ -1551,30 +1548,27 @@ impl Sidebar {
         });
 
         let extras = extras_body.then(|| {
-            let column = div()
-                .flex()
-                .flex_col()
-                .children(pages.into_iter().map(|(id, label, (glyph, route))| {
-                    let active = self.route == route
-                        || (id == "docs"
-                            && matches!(&self.route, Route::DocPreview(p, _) if *p == project.id));
-                    let select_id = (route != Route::ClaudeSettings).then(|| project.id.clone());
-                    row(format!("{id}-{}", project.id), active)
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(id) = &select_id {
-                                this.stores.projects.update(cx, |p, cx| p.select(id, cx));
-                            }
-                            cx.emit(Navigate(route.clone()));
-                        }))
-                        .child(row_icon(glyph))
-                        .child(row_label(t(label)).flex_1())
-                        .when(id == "git" && git_count > 0, |s| {
-                            s.child(count_badge(git_count))
-                        })
-                }))
-                .children(commands.map(|(el, _)| el));
+            let rows = pages.into_iter().map(|(id, label, (glyph, route))| {
+                let active = self.route == route
+                    || (id == "docs"
+                        && matches!(&self.route, Route::DocPreview(p, _) if *p == project.id));
+                let select_id = (route != Route::ClaudeSettings).then(|| project.id.clone());
+                row(format!("{id}-{}", project.id), active)
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(id) = &select_id {
+                            this.stores.projects.update(cx, |p, cx| p.select(id, cx));
+                        }
+                        cx.emit(Navigate(route.clone()));
+                    }))
+                    .child(row_icon(glyph))
+                    .child(row_label(t(label)).flex_1())
+                    .when(id == "git" && git_count > 0, |s| {
+                        s.child(count_badge(git_count))
+                    })
+            });
+            let column = div().flex().flex_col().children(rows);
             match extras_anim {
                 Some(f) => div()
                     .overflow_hidden()
@@ -1600,6 +1594,7 @@ impl Sidebar {
             .when(!compact, |s| s.pl(px(NEST_INDENT)))
             .children(extras_header)
             .children(extras)
+            .children(commands.map(|(el, _)| el))
             .when(!compact && !sessions.is_empty(), |s| {
                 s.child(section_header(t("sidebar.agents")))
             })

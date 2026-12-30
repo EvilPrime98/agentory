@@ -95,8 +95,8 @@ fn extras(
 }
 
 pub fn help_text() -> String {
-    "Read or change how Agentory shows a project: its name, and whether its extras (the EXTRAS \
-     rows above its sessions) are folded. The project is the registered project containing the \
+    "Read or change how Agentory shows a project: its name, and whether its extras (the page \
+     rows under the EXTRAS header) are folded. The project is the registered project containing the \
      current directory; pass --project <path> to override. The running app reloads changes.\n\n\
      USAGE:\n  \
      agentory project name              print the name shown\n  \
