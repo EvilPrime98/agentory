@@ -109,6 +109,12 @@ impl Render for IdeaCapture {
             .pt(px(120.0))
             .bg(theme::scrim())
             .occlude()
+            // The field is the only control: Tab must not walk what is behind.
+            .on_key_down(|event, _, cx| {
+                if event.keystroke.key == "tab" {
+                    cx.stop_propagation();
+                }
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),

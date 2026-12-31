@@ -6,6 +6,7 @@ use gpui::{
     anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
+use crate::ui::components::focus::{self, Tabbable};
 use crate::ui::components::popover::{ITEM_RADIUS, popover};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -39,10 +40,17 @@ pub fn context_menu(
         .flex_col()
         .map(popover)
         .on_mouse_down_out(move |_, window, cx| out_close(window, cx))
-        .on_key_down(move |e, window, cx| {
-            if e.keystroke.key == "escape" {
+        .on_key_down(move |e, window, cx| match e.keystroke.key.as_str() {
+            "escape" => {
                 key_close(window, cx);
+                cx.stop_propagation();
             }
+            // The menu tracks the focus it was opened with, so the arrows walk its items.
+            "up" | "down" => {
+                focus::step(e.keystroke.key == "up", window, cx);
+                cx.stop_propagation();
+            }
+            _ => {}
         })
         .child(
             div()
@@ -53,7 +61,7 @@ pub fn context_menu(
                 .border_b_1()
                 .border_color(theme::border_subtle())
                 .truncate()
-                .text_size(px(11.0))
+                .text_size(theme::TEXT_XS)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
                 .child(title),
@@ -69,10 +77,13 @@ pub fn context_menu(
                 .h(px(32.0))
                 .px(px(8.0))
                 .rounded(px(ITEM_RADIUS))
-                .text_size(px(13.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_size(theme::TEXT_MD)
                 .when(item.disabled, |s| s.opacity(0.4))
                 .when(!item.disabled, |s| {
-                    s.cursor_pointer()
+                    s.tabbable()
+                        .cursor_pointer()
                         .hover(|s| s.bg(theme::hover()))
                         .active(|s| s.bg(theme::pressed()))
                         .on_click(move |_, window, cx| {

@@ -58,7 +58,7 @@ impl Render for Preview {
         let sink = self.selection.sink(0);
         let body = if self.text.trim().is_empty() {
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(t("skill_editor.nothing_to_preview"))
         } else {

@@ -156,9 +156,16 @@ fn upstream_block(stores: &Stores, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .when_some(base, |s, b| s.child(div().text_size(px(12.5)).child(b)))
+        .when_some(base, |s, b| {
+            s.child(div().text_size(theme::TEXT_SM).child(b))
+        })
         .when(!line.is_empty(), |s| {
-            s.child(div().text_size(px(12.5)).text_color(color).child(line))
+            s.child(
+                div()
+                    .text_size(theme::TEXT_SM)
+                    .text_color(color)
+                    .child(line),
+            )
         })
         .child(
             div()
@@ -205,11 +212,11 @@ fn tool_row(stores: &Stores, tool: Tool, state: Option<&State>, installable: boo
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(div().text_size(px(13.0)).child(t(tool.label_key())))
+                .child(div().text_size(theme::TEXT_MD).child(t(tool.label_key())))
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(11.5))
+                        .text_size(theme::TEXT_XS)
                         .text_color(color)
                         .child(detail),
                 ),
@@ -253,7 +260,7 @@ pub fn body(stores: &Stores, cx: &App) -> AnyElement {
         .gap(px(10.0))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(t("selfbuild.hint")),
         )
@@ -261,14 +268,14 @@ pub fn body(stores: &Stores, cx: &App) -> AnyElement {
         .when(no_winget, |s| {
             s.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::warning())
                     .child(t("selfbuild.no_winget")),
             )
         })
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .text_color(status_color)
                 .child(status),
         )
@@ -282,7 +289,7 @@ pub fn body(stores: &Stores, cx: &App) -> AnyElement {
                     .rounded(px(6.0))
                     .bg(theme::bg_app())
                     .font_family(theme::FONT)
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .children(tail.into_iter().map(|l| div().truncate().child(l))),
             )
@@ -328,7 +335,7 @@ pub fn body(stores: &Stores, cx: &App) -> AnyElement {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.5))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::text_muted())
                         .child(cache),
                 )

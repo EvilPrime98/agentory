@@ -49,7 +49,7 @@ fn render(source: &str, sink: Option<&Sink>) -> Div {
         .flex_col()
         .flex_none()
         .gap(px(10.0))
-        .text_size(px(13.0));
+        .text_size(theme::TEXT_MD);
     let mut ctx = Ctx { ids: 0, sink };
     if let Some(meta) = meta {
         root = root.child(meta_card(&meta, &ctx));
@@ -118,7 +118,7 @@ fn meta_card(pairs: &[(String, String)], ctx: &Ctx<'_>) -> Div {
             div()
                 .flex()
                 .gap(px(8.0))
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .child(
                     div()
                         .flex_none()
@@ -391,7 +391,7 @@ fn code_block(code: &str, lang: &str, ids: &mut Ctx<'_>) -> AnyElement {
         .p(px(10.0))
         .rounded(px(6.0))
         .bg(theme::bg_terminal())
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .child(ids.text(code.to_string(), highlight(code, lang)));
     if ids.sink.is_some() {
         ids.ids += 1;
@@ -405,7 +405,7 @@ fn code_block(code: &str, lang: &str, ids: &mut Ctx<'_>) -> AnyElement {
                 .px(px(6.0))
                 .rounded(px(4.0))
                 .bg(theme::bg_panel())
-                .text_size(px(11.0))
+                .text_size(theme::TEXT_XS)
                 .text_color(theme::text_muted())
                 .cursor_pointer()
                 .hover(|s| s.text_color(theme::text()))

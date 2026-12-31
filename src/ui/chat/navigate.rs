@@ -186,7 +186,7 @@ impl ChatView {
                 .py(px(6.0))
                 .border_b_1()
                 .border_color(theme::border_subtle())
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .child(div().flex_1().min_w_0().child(find.input.clone()))
                 .child(div().text_color(theme::text_muted()).child(count))
                 .child(small_button(
@@ -269,7 +269,7 @@ impl ChatView {
                 .bg(theme::bg_modal())
                 .shadow(theme::shadow_float())
                 .occlude()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .child(palette.input.clone())
                 .children(matching_commands(&query).enumerate().map(
                     |(i, (command, label, keys))| {
@@ -362,7 +362,7 @@ impl ChatView {
                 .flex_none()
                 .border_t_1()
                 .border_color(theme::border_subtle())
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .child(
                     div()
                         .flex()

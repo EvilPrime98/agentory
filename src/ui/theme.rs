@@ -224,9 +224,14 @@ pub fn bg_logo() -> Rgba {
 pub fn border_subtle() -> Rgba {
     pick(rgba(0xa8d4e61f), rgba(0x0f3a4726))
 }
-/// Hovered border and unchecked checkbox outline.
+/// Hovered border of a control.
 pub fn border_strong() -> Rgba {
     pick(rgba(0xb4dcec59), rgba(0x0f3a4773))
+}
+/// Outline that identifies a control (field, dropdown, unchecked checkbox): held to the 3:1 of
+/// WCAG 1.4.11, which [`border_subtle`], a decorative hairline, does not need.
+pub fn border_control() -> Rgba {
+    pick(rgb(0x6f858f), rgb(0x6d828b))
 }
 pub fn error() -> Rgba {
     pick(rgb(0xff808c), rgb(0xb3213a))
@@ -249,7 +254,7 @@ pub fn text_muted() -> Rgba {
 }
 /// Placeholders and loader captions.
 pub fn text_faint() -> Rgba {
-    pick(rgb(0x82959d), rgb(0x5f7780))
+    pick(rgb(0x82959d), rgb(0x516972))
 }
 /// Dot of a session that has exited.
 pub fn status_exited() -> Rgba {
@@ -316,6 +321,14 @@ pub fn shadow_float() -> Vec<BoxShadow> {
 pub fn shadow_modal() -> Vec<BoxShadow> {
     vec![shadow(0.6, 2.0, 6.0), shadow(1.0, 24.0, 64.0)]
 }
+
+/// Text sizes. Use one of these instead of a literal, except for display type (splash, page
+/// hero) and sizes the user picks (terminal).
+pub const TEXT_XS: Pixels = px(11.0);
+pub const TEXT_SM: Pixels = px(12.0);
+pub const TEXT_MD: Pixels = px(13.0);
+pub const TEXT_LG: Pixels = px(15.0);
+pub const TEXT_XL: Pixels = px(20.0);
 
 pub fn header_height() -> Pixels {
     px(48.0)
@@ -417,9 +430,22 @@ mod tests {
                     let r = contrast(fg, bg);
                     assert!(r >= 4.5, "{name} on {bg:?} in {m:?}: {r:.2}");
                 }
+                let r = contrast(border_control(), bg);
+                assert!(r >= 3.0, "border_control on {bg:?} in {m:?}: {r:.2}");
                 // The accent marks icons and short labels, held to the 3:1 of UI graphics.
                 let r = contrast(accent(), bg);
                 assert!(r >= 3.0, "accent on {bg:?} in {m:?}: {r:.2}");
+            }
+            // Placeholders and captions, on the surfaces that hold fields and loaders.
+            for bg in [
+                bg_app(),
+                bg_chrome(),
+                bg_panel(),
+                bg_sidebar(),
+                bg_terminal(),
+            ] {
+                let r = contrast(text_faint(), bg);
+                assert!(r >= 4.5, "text_faint on {bg:?} in {m:?}: {r:.2}");
             }
             // A dot is the only mark of an exited session besides its dimmer name.
             let r = contrast(status_exited(), bg_sidebar());

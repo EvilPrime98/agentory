@@ -1,9 +1,9 @@
 //! Settings page.
 
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use crate::i18n::{LanguagePref, t, t_args};
@@ -23,6 +23,7 @@ use crate::state::prefs::{Prefs, SessionView};
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::checkbox::checkbox;
 use crate::ui::components::dropdown::dropdown;
+use crate::ui::components::field::{Field, field_box};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::segmented::segmented;
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
@@ -207,7 +208,7 @@ fn label_block(label: impl Into<SharedString>, hint: Option<SharedString>) -> gp
         .min_w_0()
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .overflow_hidden()
                 .text_ellipsis()
                 .child(label.into()),
@@ -215,7 +216,7 @@ fn label_block(label: impl Into<SharedString>, hint: Option<SharedString>) -> gp
         .when_some(hint, |d, hint| {
             d.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(hint),
             )
@@ -252,7 +253,7 @@ fn ms_stepper(
                 .w(px(64.0))
                 .flex()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .child(format!("{ms}{unit}")),
         )
         .child(small_button(format!("{id}-up"), "+", move |_, _, cx| {
@@ -287,10 +288,10 @@ fn setting_row(
         .into_any_element()
 }
 
-fn wide_row(
+fn wide_row<V: Focusable + Render>(
     label: impl Into<SharedString>,
     hint: Option<SharedString>,
-    input: impl IntoElement,
+    input: Entity<V>,
     height: f32,
     toggle: Option<AnyElement>,
 ) -> AnyElement {
@@ -311,21 +312,13 @@ fn wide_row(
         .into_any_element()
 }
 
-fn input_box(height: f32, input: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .h(px(height))
-        .px(px(10.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(theme::border_subtle())
-        .bg(theme::bg_app())
-        .child(input)
+fn input_box<V: Focusable + Render>(height: f32, input: Entity<V>) -> Field<V> {
+    field_box(&input).h(px(height)).px(px(10.0))
 }
 
 fn group_title(title: impl Into<SharedString>) -> gpui::Div {
     div()
-        .text_size(px(13.0))
+        .text_size(theme::TEXT_MD)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(title.into())
 }
@@ -346,7 +339,7 @@ fn detail_section(title: String, hint: String, control: impl IntoElement) -> Div
         .child(group_title(title))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(hint),
         )
@@ -839,7 +832,7 @@ impl SettingsPage {
                 .child(
                     div()
                         .pl(px(CHECKBOX_LABEL_INSET))
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::text_muted())
                         .child(t("settings.git.show_stashes_hint")),
                 )
@@ -879,7 +872,7 @@ impl SettingsPage {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text_muted())
                             .child(t(folder_label_key(folder))),
                     )
@@ -887,7 +880,7 @@ impl SettingsPage {
                     .when_some(error, |d, e| {
                         d.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(theme::TEXT_SM)
                                 .text_color(theme::warning())
                                 .child(e),
                         )
@@ -916,7 +909,7 @@ impl SettingsPage {
             .h(px(FIELD_H))
             .px(px(10.0))
             .rounded(px(6.0))
-            .text_size(px(13.0))
+            .text_size(theme::TEXT_MD)
             .cursor_pointer()
             .map(|d| {
                 if active {
@@ -999,7 +992,7 @@ impl SettingsPage {
                             d.child(
                                 div()
                                     .px(px(10.0))
-                                    .text_size(px(12.0))
+                                    .text_size(theme::TEXT_SM)
                                     .text_color(theme::text_muted())
                                     .child(t(key)),
                             )
@@ -1016,7 +1009,7 @@ impl SettingsPage {
                     .py(px(8.0))
                     .border_t_1()
                     .border_color(theme::border_subtle())
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(custom_dot())
                     .child(t("settings.projects.custom")),
@@ -1085,7 +1078,7 @@ impl SettingsPage {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(theme::TEXT_LG)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .truncate()
                             .child(title),
@@ -1093,7 +1086,7 @@ impl SettingsPage {
                     .when_some(path, |d, path| {
                         d.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(theme::TEXT_SM)
                                 .text_color(theme::text_muted())
                                 .truncate()
                                 .child(path),
@@ -1150,7 +1143,7 @@ impl SettingsPage {
                         .w(px(36.0))
                         .flex()
                         .justify_center()
-                        .text_size(px(13.0))
+                        .text_size(theme::TEXT_MD)
                         .child(format!("{font:.0}")),
                 )
                 .child(small_button("font-up", "+", move |_, _, cx| {
@@ -1236,7 +1229,7 @@ impl SettingsPage {
                     } else {
                         theme::border_subtle()
                     })
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.start_capture(key, cx)))
                     .child(if waiting {
@@ -1282,7 +1275,7 @@ impl SettingsPage {
             .gap(px(12.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(t("settings.shortcuts.hint")),
             )
@@ -1290,7 +1283,7 @@ impl SettingsPage {
             .when_some(self.shortcut_error.clone(), |d, e| {
                 d.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::warning())
                         .child(e),
                 )
@@ -1341,7 +1334,7 @@ impl SettingsPage {
             .gap(px(10.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(status),
             )
@@ -1381,7 +1374,7 @@ impl SettingsPage {
         if !crate::speech::AVAILABLE {
             rows.push(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::warning())
                     .child(t("speech.unavailable"))
                     .into_any_element(),
@@ -1503,14 +1496,14 @@ impl SettingsPage {
         if let Some(error) = error {
             col = col.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::error())
                     .child(error),
             );
         }
         col.child(
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(t("settings.speech.hotkey")),
         )
@@ -1636,7 +1629,7 @@ impl Render for SettingsPage {
                     .id(SharedString::from(format!("settings-{}", item.label_key())))
                     .px(px(14.0))
                     .py(px(8.0))
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .cursor_pointer()
                     .border_b_2()
                     .border_color(if active {
@@ -1679,7 +1672,7 @@ impl Render for SettingsPage {
             .p(px(24.0))
             .child(
                 div()
-                    .text_size(px(20.0))
+                    .text_size(theme::TEXT_XL)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t("settings.title")),
             )

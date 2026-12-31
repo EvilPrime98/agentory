@@ -56,7 +56,7 @@ impl TextInput {
             caret: 0,
             anchor: None,
             placeholder: placeholder.into(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll_x: px(0.0),
             last_layout: None,
             last_bounds: None,
@@ -247,6 +247,8 @@ impl TextInput {
         let alt = ks.modifiers.alt && !altgr;
         let shift = ks.modifiers.shift;
         match ks.key.as_str() {
+            // Left to the root, which moves focus.
+            "tab" => return,
             "enter" => cx.emit(TextInputEvent::Submit),
             "escape" => {
                 cx.emit(TextInputEvent::Cancel);
@@ -358,7 +360,7 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .overflow_hidden()
-            .text_size(px(13.0))
+            .text_size(theme::TEXT_MD)
             .text_color(theme::text())
             .cursor_text()
             .child(TextLine { input: cx.entity() })

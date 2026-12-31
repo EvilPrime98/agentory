@@ -242,7 +242,7 @@ impl Render for ToastHost {
                         }
                     }))
                     .font_family(theme::FONT)
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .text_color(theme::text())
                     .child(
                         div()

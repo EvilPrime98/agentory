@@ -10,7 +10,6 @@ use gpui::{
 
 use super::docs::{Doc, confirm_trash, md_row, scan_dir};
 use super::git::{MAX_DIFF_LINES, diff_view, tint};
-use super::skills::{card, icon_button, muted_note};
 use crate::backend::gh::{
     self, Check, CheckState, Comment, IssueDetail, IssueSummary, PrDetail, PrSummary, Setup,
 };
@@ -22,6 +21,10 @@ use crate::route::{GoBack, Navigate, Route};
 use crate::runtime;
 use crate::state::{Stores, sessions};
 use crate::ui::components::button::{ButtonVariant, button, small_button};
+use crate::ui::components::card::card;
+use crate::ui::components::field::{field_box, input_field};
+use crate::ui::components::icon_button::glyph_button;
+use crate::ui::components::note::muted_note;
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::spinner::spinner;
 use crate::ui::components::text_area::TextArea;
@@ -1005,7 +1008,7 @@ impl GithubPage {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(20.0))
+                    .text_size(theme::TEXT_XL)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t("github.title")),
             )
@@ -1045,7 +1048,7 @@ impl GithubPage {
             .items_center()
             .rounded(px(4.0))
             .cursor_pointer()
-            .text_size(px(12.5))
+            .text_size(theme::TEXT_SM)
             .when(active, |s| {
                 s.bg(theme::accent_soft()).text_color(theme::accent())
             })
@@ -1099,7 +1102,7 @@ impl GithubPage {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.5))
+                                .text_size(theme::TEXT_SM)
                                 .child(t_args("github.failed", &[("op", &failure.op)])),
                         )
                         .child(small_button(
@@ -1114,7 +1117,7 @@ impl GithubPage {
                                 cx.notify();
                             }),
                         ))
-                        .child(icon_button(
+                        .child(glyph_button(
                             "github-failure-close",
                             Icon::Close,
                             cx.listener(|this, _, _, cx| {
@@ -1130,7 +1133,7 @@ impl GithubPage {
                             .max_h(px(180.0))
                             .overflow_y_scroll()
                             .font_family(theme::FONT)
-                            .text_size(px(11.5))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_secondary())
                             .child(failure.output.clone()),
                     )
@@ -1168,7 +1171,7 @@ impl GithubPage {
                 div()
                     .flex()
                     .gap(px(6.0))
-                    .text_size(px(12.5))
+                    .text_size(theme::TEXT_SM)
                     .child(
                         div()
                             .flex_none()
@@ -1188,7 +1191,7 @@ impl GithubPage {
                 div()
                     .flex()
                     .gap(px(8.0))
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(
                         div()
@@ -1324,34 +1327,15 @@ impl GithubPage {
             .p(px(12.0))
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme::TEXT_LG)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t(match self.tab {
                         Tab::Prs => "github.new.pr",
                         Tab::Issues => "github.new.issue",
                     })),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(px(28.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .px(px(8.0))
-                    .child(self.new_title.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .child(self.new_body.clone()),
-            )
+            .child(input_field(&self.new_title).flex_none().h(px(28.0)))
+            .child(field_box(&self.new_body).flex_1().min_h_0())
             .when(self.tab == Tab::Prs, |s| {
                 s.child(muted_note(t("github.new.pr_hint").into()))
             })
@@ -1401,7 +1385,7 @@ impl GithubPage {
                     .bg(theme::bg_chrome())
                     .border_b_1()
                     .border_color(theme::border_subtle())
-                    .text_size(px(11.5))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(header)
                     .children(sub),
@@ -1417,7 +1401,7 @@ impl GithubPage {
             byline("github.commented", &c.author.login, &c.created_at),
             None,
             div()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text())
                 .child(c.body.clone())
                 .into_any_element(),
@@ -1437,7 +1421,7 @@ impl GithubPage {
             byline("github.opened", author, created_at),
             branches,
             div()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .text_color(if empty {
                     theme::text_muted()
                 } else {
@@ -1460,19 +1444,11 @@ impl GithubPage {
             .gap(px(8.0))
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t("github.add_comment")),
             )
-            .child(
-                div()
-                    .flex()
-                    .h(px(88.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .child(self.comment.clone()),
-            )
+            .child(field_box(&self.comment).h(px(88.0)))
             .child(
                 div()
                     .flex()
@@ -1548,7 +1524,7 @@ impl GithubPage {
                         .flex_none()
                         .px(px(8.0))
                         .rounded(px(8.0))
-                        .text_size(px(11.0))
+                        .text_size(theme::TEXT_XS)
                         .text_color(state_color(state))
                         .bg(tint(state_color(state)))
                         .child(state_label(state, draft)),
@@ -1589,7 +1565,7 @@ impl GithubPage {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text())
                     .child(c.title().to_string()),
             )
@@ -1730,26 +1706,8 @@ impl GithubPage {
             .flex_col()
             .flex_none()
             .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(px(28.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .px(px(8.0))
-                    .child(self.edit_title.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .h(px(160.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .child(self.edit_body.clone()),
-            )
+            .child(input_field(&self.edit_title).flex_none().h(px(28.0)))
+            .child(field_box(&self.edit_body).h(px(160.0)))
             .child(Self::edit_actions(
                 "github-issue-edit",
                 Self::save_issue_edit,
@@ -1791,7 +1749,7 @@ impl GithubPage {
                     .flex_col()
                     .items_start()
                     .gap(px(8.0))
-                    .text_size(px(12.5))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text())
                     .child(c.body.clone())
                     .child(small_button(
@@ -1802,7 +1760,7 @@ impl GithubPage {
                     .into_any_element()
             }
             _ => div()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text())
                 .child(c.body.clone())
                 .into_any_element(),
@@ -1839,7 +1797,7 @@ impl GithubPage {
                     } else {
                         theme::border_subtle()
                     })
-                    .text_size(px(11.5))
+                    .text_size(theme::TEXT_XS)
                     .text_color(if on {
                         theme::accent()
                     } else {

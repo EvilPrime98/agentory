@@ -150,7 +150,7 @@ impl Render for SessionsPage {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(px(13.0))
+                                    .text_size(theme::TEXT_MD)
                                     .text_color(theme::text_secondary())
                                     .child(name),
                             )
@@ -228,13 +228,13 @@ impl Render for SessionsPage {
                     .child(icon(Icon::Terminal, px(40.0)).text_color(theme::text_muted()))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(theme::TEXT_LG)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(t("sessions.empty.title")),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(theme::TEXT_MD)
                             .text_color(theme::text_muted())
                             .child(if has_projects {
                                 t("sessions.empty.start")
@@ -372,7 +372,7 @@ fn mic_button(stores: &Stores, session_id: &str, cx: &Context<SessionsPage>) -> 
         } else {
             theme::border_subtle()
         })
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .text_color(color)
         .cursor_pointer()
         .hover(|s| s.bg(theme::hover()))

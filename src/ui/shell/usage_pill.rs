@@ -145,7 +145,7 @@ fn meter_row(
         .children(bar)
         .children(detail.map(|detail| {
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(detail)
         }))
@@ -201,7 +201,7 @@ fn session_row(id: &str, name: String, usage: Option<&SessionUsage>) -> impl Int
 
 fn caption(text: String) -> impl IntoElement {
     div()
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_muted())
         .child(text)
@@ -275,7 +275,7 @@ impl UsagePill {
                 .gap(px(12.0))
                 .map(popover)
                 .p(px(PADDING))
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
                 .child(
                     div()
@@ -352,7 +352,7 @@ impl Render for UsagePill {
                     .px(px(10.0))
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .text_color(if stale {
                         theme::text_muted()
                     } else {

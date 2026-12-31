@@ -65,7 +65,7 @@ pub fn recap_card(stores: &Stores, claude_id: &str, cx: &App) -> Option<AnyEleme
             .border_l_2()
             .border_color(kind_color(item.kind))
             .bg(theme::bg_panel())
-            .text_size(px(12.5))
+            .text_size(theme::TEXT_SM)
             .child(
                 div()
                     .flex()

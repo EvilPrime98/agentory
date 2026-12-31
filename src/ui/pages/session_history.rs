@@ -64,7 +64,7 @@ fn cell(text: String, width: f32) -> impl IntoElement {
         .flex_none()
         .w(px(width))
         .truncate()
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .text_color(theme::text_muted())
         .child(text)
 }
@@ -298,14 +298,14 @@ impl Render for SessionHistoryPage {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(13.0))
+                                .text_size(theme::TEXT_MD)
                                 .text_color(theme::text())
                                 .child(title),
                         )
                         .when(!resumable, |s| {
                             s.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(theme::TEXT_XS)
                                     .text_color(theme::text_muted())
                                     .child(t("history.cwd_missing")),
                             )
@@ -320,7 +320,7 @@ impl Render for SessionHistoryPage {
                             .rounded(px(4.0))
                             .border_1()
                             .border_color(theme::border_subtle())
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .child(t("sessions.bare.tag")),
                     )
@@ -377,7 +377,7 @@ impl Render for SessionHistoryPage {
                     .gap(px(12.0))
                     .px(px(12.0))
                     .py(px(6.0))
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(div().flex_1().min_w_0().child(t("history.col.title")))
                     .child(cell(t("history.col.updated"), AGE_W))
@@ -412,7 +412,7 @@ impl Render for SessionHistoryPage {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(20.0))
+                                        .text_size(theme::TEXT_XL)
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child(t("history.title")),
                                 )
@@ -465,7 +465,7 @@ impl Render for SessionHistoryPage {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(theme::TEXT_SM)
                                             .text_color(theme::text_muted())
                                             .child(t_args(
                                                 "history.page",
@@ -488,7 +488,7 @@ impl Render for SessionHistoryPage {
                         .when(empty, |s| {
                             s.child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(theme::TEXT_SM)
                                     .text_color(theme::text_muted())
                                     .child(if self.loading {
                                         spinner_line("history-spinner", t("history.loading"))

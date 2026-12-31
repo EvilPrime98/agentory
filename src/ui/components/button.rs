@@ -1,11 +1,14 @@
-//! Button: 34 px tall, 4 px radius, 13 px / 600.
+//! Button: 34 px tall, 4 px radius, 13 px / 600. The compact one is 26 px for dense panels.
 
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use crate::ui::components::focus::Tabbable;
 use crate::ui::theme;
+
+pub const DISABLED_OPACITY: f32 = 0.4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -34,10 +37,11 @@ pub fn button(
         .rounded(px(4.0))
         .border_1()
         .border_color(gpui::transparent_black())
-        .text_size(px(13.0))
+        .text_size(theme::TEXT_MD)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .whitespace_nowrap()
         .cursor_pointer()
+        .tabbable()
         .on_click(on_click)
         .child(label.into());
     match variant {
@@ -64,12 +68,7 @@ pub fn button(
     }
 }
 
-/// Compact text button for dense panels (26 px tall).
-pub fn small_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<gpui::Div> {
+fn compact(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -80,11 +79,52 @@ pub fn small_button(
         .rounded(px(4.0))
         .border_1()
         .border_color(theme::border_subtle())
-        .text_size(px(12.0))
-        .text_color(theme::text_secondary())
+        .text_size(theme::TEXT_SM)
         .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
-        .on_click(on_click)
+        .tabbable()
         .child(label.into())
+}
+
+/// Compact text button for dense panels.
+pub fn small_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    small_button_enabled(id, label, true, on_click)
+}
+
+/// [`small_button`] that dims and ignores clicks while `enabled` is false. It keeps its Tab stop,
+/// so focus is still there once it works again.
+pub fn small_button_enabled(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    compact(id, label)
+        .text_color(theme::text_secondary())
+        .when(enabled, |s| {
+            s.cursor_pointer()
+                .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                .on_click(on_click)
+        })
+        .when(!enabled, |s| s.opacity(DISABLED_OPACITY))
+}
+
+/// Compact solid-accent button: the one primary action of a form.
+pub fn small_primary_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    compact(id, label)
+        .bg(theme::accent())
+        .border_color(gpui::transparent_black())
+        .text_color(theme::on_accent())
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .shadow(theme::shadow_control())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::accent_hover()))
+        .on_click(on_click)
 }

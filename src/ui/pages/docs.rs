@@ -6,13 +6,15 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::skills::{card, icon_button, muted_note, row_base};
 use crate::i18n::{t, t_args};
 use crate::model::{Folder, LaunchFlags};
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::sessions;
+use crate::ui::components::card::{card, row_base};
+use crate::ui::components::icon_button::glyph_button;
 use crate::ui::components::model_picker::{ModelMenu, model_button, model_menu};
+use crate::ui::components::note::muted_note;
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::icons::{Icon, icon};
@@ -149,7 +151,7 @@ pub(super) fn md_row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(13.0))
+                        .text_size(theme::TEXT_MD)
                         .text_color(theme::text())
                         .child(doc.rel.clone()),
                 )
@@ -157,24 +159,24 @@ pub(super) fn md_row(
                     s.child(
                         div()
                             .truncate()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .child(t),
                     )
                 }),
         )
         .children(model)
-        .child(icon_button(
+        .child(glyph_button(
             SharedString::from(format!("view-{kind}-{}", doc.rel)),
             Icon::Eye,
             view,
         ))
-        .child(icon_button(
+        .child(glyph_button(
             SharedString::from(format!("work-{kind}-{}", doc.rel)),
             Icon::Play,
             work,
         ))
-        .child(icon_button(
+        .child(glyph_button(
             SharedString::from(format!("rm-{kind}-{}", doc.rel)),
             Icon::Trash,
             delete,
@@ -387,7 +389,7 @@ impl Render for DocsPage {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(20.0))
+                                        .text_size(theme::TEXT_XL)
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child(t("docs.title")),
                                 )

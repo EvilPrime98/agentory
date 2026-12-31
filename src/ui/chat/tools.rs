@@ -23,7 +23,7 @@ pub(super) fn diff_view<'a>(lines: impl ExactSizeIterator<Item = &'a DiffLine>) 
         .bg(theme::bg_terminal())
         .py(px(4.0))
         .font_family(theme::FONT)
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .children(lines.take(MAX_DIFF_LINES).map(|line| {
             let (bg, color, sign) = match line.kind {
                 LineKind::Add => (Some(tint(theme::success())), theme::text(), "+"),
@@ -70,7 +70,7 @@ pub(super) fn code_box(text: &str, color: Rgba) -> AnyElement {
         .rounded(px(6.0))
         .bg(theme::bg_terminal())
         .font_family(theme::FONT)
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .text_color(color)
         .child(text.to_string())
         .into_any_element()
@@ -122,7 +122,7 @@ impl ChatView {
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
@@ -132,7 +132,7 @@ impl ChatView {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_secondary())
                     .child(summary),
             )
@@ -145,7 +145,7 @@ impl ChatView {
         let label = |text: String, color: Rgba| {
             div()
                 .flex_none()
-                .text_size(px(11.0))
+                .text_size(theme::TEXT_XS)
                 .text_color(color)
                 .child(text)
                 .into_any_element()
@@ -178,7 +178,7 @@ impl ChatView {
                     .p(px(10.0))
                     .border_t_1()
                     .border_color(theme::border_subtle())
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .children(self.tool_body(tool)),
             );
         }

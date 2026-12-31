@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::ui::components::focus::Tabbable;
 use crate::ui::theme;
 
 pub fn segmented(
@@ -37,7 +38,10 @@ pub fn segmented(
                 .h_full()
                 .px(px(10.0))
                 .rounded(px(4.0))
-                .text_size(px(12.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .tabbable()
+                .text_size(theme::TEXT_SM)
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .on_click(move |_, window, cx| on_change(i, window, cx))

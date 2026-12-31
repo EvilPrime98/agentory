@@ -3,7 +3,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::skills::{card, icon_button, muted_note, row_base};
 use crate::backend::graphify::{self, Status};
 use crate::backend::transcripts;
 use crate::i18n::{t, t_args, t_n};
@@ -11,6 +10,9 @@ use crate::route::{Navigate, Route};
 use crate::runtime;
 use crate::state::{Stores, sessions};
 use crate::ui::components::button::{ButtonVariant, button};
+use crate::ui::components::card::{card, row_base};
+use crate::ui::components::icon_button::glyph_button;
+use crate::ui::components::note::muted_note;
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::icons::Icon;
 use crate::ui::{theme, toast};
@@ -30,11 +32,11 @@ fn fact(label: String, value: String) -> AnyElement {
         .justify_between()
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(label),
         )
-        .child(div().text_size(px(12.5)).child(value))
+        .child(div().text_size(theme::TEXT_SM).child(value))
         .into_any_element()
 }
 
@@ -121,7 +123,7 @@ impl GraphifyPage {
 
     fn status_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
-        let refresh = icon_button("graphify-refresh", Icon::Refresh, move |_, _, cx| {
+        let refresh = glyph_button("graphify-refresh", Icon::Refresh, move |_, _, cx| {
             this.update(cx, |this, cx| this.refresh(cx))
         })
         .into_any_element();
@@ -210,7 +212,7 @@ impl GraphifyPage {
                 ));
             }
             if let Some(path) = s.graph_html.clone() {
-                row = row.child(icon_button(
+                row = row.child(glyph_button(
                     "graphify-open-html",
                     Icon::Globe,
                     cx.listener(move |this, _, _, cx| this.open_graph_html(&path, cx)),
@@ -246,7 +248,7 @@ impl Render for GraphifyPage {
                         .gap(px(12.0))
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(theme::TEXT_XL)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(t("graphify.title")),
                         )

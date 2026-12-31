@@ -20,7 +20,6 @@ use crate::ui::editor::layout::{Params, WrapLayout};
 use crate::ui::editor::selection::Selection;
 use crate::ui::theme;
 
-const TEXT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 19.0;
 const PAD: f32 = 10.0;
 const BLINK_HALF_PERIOD: Duration = Duration::from_millis(530);
@@ -52,6 +51,7 @@ pub struct TextArea {
     drag: Option<Drag>,
     clip: Option<ClipboardText>,
     submit_on_enter: bool,
+    tab_moves_focus: bool,
     placeholder: SharedString,
     line_numbers: bool,
     last_activity: Instant,
@@ -179,6 +179,7 @@ impl TextArea {
             drag: None,
             clip: None,
             submit_on_enter: false,
+            tab_moves_focus: false,
             placeholder: SharedString::default(),
             line_numbers: false,
             last_activity: Instant::now(),
@@ -188,6 +189,13 @@ impl TextArea {
 
     pub fn submit_on_enter(mut self) -> Self {
         self.submit_on_enter = true;
+        self
+    }
+
+    /// For a form: a Tab stop that leaves on Tab, where the default is to indent.
+    pub fn tab_moves_focus(mut self) -> Self {
+        self.tab_moves_focus = true;
+        self.focus = self.focus.tab_stop(true);
         self
     }
 
@@ -555,6 +563,7 @@ impl TextArea {
                 cx.emit(TextAreaEvent::Submit)
             }
             "enter" => self.doc.newline(),
+            "tab" if self.tab_moves_focus => return,
             "tab" if shift => self.doc.indent_lines(true),
             "tab" => self.doc.tab(),
             "backspace" if command => self.doc.delete_to(prev_word),
@@ -816,7 +825,7 @@ impl Render for TextArea {
             .flex_col()
             .size_full()
             .min_h_0()
-            .text_size(px(TEXT_SIZE))
+            .text_size(theme::TEXT_MD)
             .text_color(theme::text())
             .cursor_text()
             .child(self.scrollbar.overlay(scroll))

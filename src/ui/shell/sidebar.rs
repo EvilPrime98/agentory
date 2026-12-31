@@ -71,7 +71,7 @@ fn row_label(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
         .truncate()
-        .text_size(px(12.5))
+        .text_size(theme::TEXT_SM)
         .text_color(theme::text())
         .child(text.into())
 }
@@ -85,7 +85,7 @@ fn small_icon(glyph: Icon) -> gpui::Svg {
 }
 
 fn group_label<E: Styled>(el: E) -> E {
-    el.text_size(px(11.0))
+    el.text_size(theme::TEXT_XS)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme::text_muted())
 }
@@ -97,7 +97,7 @@ fn count_badge(n: usize) -> Div {
         .px(px(6.0))
         .rounded_full()
         .bg(theme::accent_soft())
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .text_color(theme::text())
         .child(n.to_string())
 }
@@ -122,7 +122,7 @@ fn avatar(project_id: &str, name: &str) -> gpui::Div {
         .justify_center()
         .rounded(px(6.0))
         .bg(tint)
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(color)
         .child(
@@ -169,7 +169,7 @@ impl Render for DragGhost {
             .child(row_icon(Icon::Folder))
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .text_color(theme::text())
                     .child(self.0.clone()),
             )
@@ -771,7 +771,7 @@ impl Sidebar {
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pages_menu(cx)))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(t("sidebar.pages.title")),
             );
@@ -822,7 +822,7 @@ impl Sidebar {
                 .h(px(28.0))
                 .px(px(8.0))
                 .rounded(px(ITEM_RADIUS))
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
                 .active(|s| s.bg(theme::pressed()))
@@ -845,7 +845,7 @@ impl Sidebar {
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
-                    .text_size(px(12.5))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(t("sidebar.no_shell")),
             );
@@ -864,7 +864,7 @@ impl Sidebar {
                     .when(default_id == Some(shell.id), |s| {
                         s.child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme::TEXT_XS)
                                 .text_color(theme::text_muted())
                                 .child(t("sidebar.default_shell")),
                         )
@@ -877,7 +877,7 @@ impl Sidebar {
                     .px(px(8.0))
                     .pt(px(6.0))
                     .pb(px(2.0))
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme::text_muted())
                     .child(t("sidebar.open_in_worktree")),
@@ -1454,7 +1454,7 @@ impl Sidebar {
                                 .id(SharedString::from(format!("project-name-{}", project.id)))
                                 .when(!context_open, |s| s.tooltip(tooltip(display_name.clone())))
                                 .truncate()
-                                .text_size(px(13.0))
+                                .text_size(theme::TEXT_MD)
                                 .text_color(theme::text())
                                 .child(display_name),
                         )
@@ -1703,7 +1703,7 @@ impl Sidebar {
                                 .child(row_icon(Icon::Pencil))
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(theme::TEXT_XS)
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(theme::text_muted())
                                         .child(t("sidebar.modify")),
@@ -1730,7 +1730,7 @@ impl Sidebar {
                             s.child(
                                 row("upstream-update-available", false)
                                     .cursor_pointer()
-                                    .text_size(px(12.5))
+                                    .text_size(theme::TEXT_SM)
                                     .text_color(theme::warning())
                                     .on_click(
                                         cx.listener(|_, _, _, cx| {
@@ -1829,7 +1829,7 @@ impl Render for Sidebar {
                     .px(px(14.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme::text_muted())
                             .child(t("sidebar.projects")),
@@ -1919,7 +1919,7 @@ impl Render for Sidebar {
                                 div()
                                     .px(px(6.0))
                                     .py(px(12.0))
-                                    .text_size(px(12.5))
+                                    .text_size(theme::TEXT_SM)
                                     .text_color(theme::text_muted())
                                     .child(t("sidebar.empty_hint")),
                             )
@@ -1929,7 +1929,7 @@ impl Render for Sidebar {
                                 div()
                                     .px(px(6.0))
                                     .py(px(12.0))
-                                    .text_size(px(12.5))
+                                    .text_size(theme::TEXT_SM)
                                     .text_color(theme::text_muted())
                                     .child(t("sidebar.search_empty")),
                             )
@@ -1947,7 +1947,7 @@ impl Render for Sidebar {
                     .h(px(32.0))
                     .border_t_1()
                     .border_color(theme::border_subtle())
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .cursor_pointer()
                     .hover(|s| s.text_color(theme::text()))

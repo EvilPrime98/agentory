@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use crate::backend::skill_draft::{SkillDraft, collapse_whitespace};
@@ -16,11 +16,21 @@ use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::prefs::BARE_EFFORTS;
 use crate::state::sessions;
-use crate::ui::components::button::{ButtonVariant, button, small_button};
-use crate::ui::components::checkbox::checkbox;
+use crate::state::skills::SkillsStore;
+use crate::ui::components::button::{
+    ButtonVariant, button, small_button_enabled, small_primary_button,
+};
+use crate::ui::components::card::{framed_list, heading, row_base};
+use crate::ui::components::checkbox::{checkbox, checkbox_enabled};
 use crate::ui::components::dropdown::dropdown;
+use crate::ui::components::field::{FIELD_H, Field, field_box, input_field};
+use crate::ui::components::focus::Tabbable;
+use crate::ui::components::icon_button::{glyph_button, glyph_button_enabled, icon_button};
+use crate::ui::components::modal;
 use crate::ui::components::model_picker::{ModelMenu, model_button, model_menu, model_name};
+use crate::ui::components::note::{error_note, loading_note, muted_note};
 use crate::ui::components::scrollbar::Scrollbar;
+use crate::ui::components::segmented::segmented;
 use crate::ui::components::smooth_scroll::SmoothScroll;
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
@@ -42,6 +52,10 @@ const NAME_MAX_LEN: usize = 64;
 const DESC_MAX_CHARS: usize = 1024;
 const DESC_ROWS: RangeInclusive<usize> = 2..=6;
 const INSTRUCTIONS_ROWS: RangeInclusive<usize> = 8..=20;
+/// Window height taken by what surrounds a self-scrolling list, so it ends at the window's foot.
+const GLOBALS_CHROME_H: f32 = 420.0;
+const DISCOVER_CHROME_H: f32 = 280.0;
+const LIST_MIN_H: f32 = 240.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NewMenu {
@@ -59,6 +73,13 @@ fn valid_skill_name(name: &str) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum NewErrorSlot {
+    Name,
+    Description,
+    Form,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DiscoverTab {
     Repos,
     Market,
@@ -66,6 +87,9 @@ enum DiscoverTab {
 
 pub struct SkillsPage {
     scrollbar: Scrollbar,
+    globals_scroll: SmoothScroll,
+    pool_scroll: SmoothScroll,
+    market_scroll: SmoothScroll,
     stores: Stores,
     tab: SkillsTab,
     discover: DiscoverTab,
@@ -82,158 +106,47 @@ pub struct SkillsPage {
     new_effort: usize,
     new_menu: Option<NewMenu>,
     new_manual_only: bool,
-    new_error: Option<String>,
+    new_error: Option<(NewErrorSlot, String)>,
     install_global: bool,
-    confirm_remove: Option<String>,
     editing_args: Option<(String, String)>,
     args_input: Entity<TextInput>,
+    args_focus: FocusHandle,
     menu_focus: FocusHandle,
     model_menu: Option<(String, ModelMenu)>,
-    installed_scroll: SmoothScroll,
-    market_scroll: SmoothScroll,
-    pool_scroll: SmoothScroll,
-    globals_scroll: SmoothScroll,
-    inherited_scroll: SmoothScroll,
     _subs: Vec<Subscription>,
 }
 
-/// Narrowest a card gets before the row wraps and the cards stack.
-const CARD_MIN_W: f32 = 340.0;
-
-const LIST_MAX_H: f32 = 560.0;
-
-const INSTALLED_MAX_H: f32 = 560.0;
-
-const GLOBALS_MAX_H: f32 = 420.0;
-
-const INHERITED_MAX_H: f32 = 420.0;
-
-fn frame() -> Div {
-    div()
-        .flex()
-        .min_w_0()
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(theme::border_subtle())
-        .bg(theme::bg_app())
-}
-
-fn field(input: &Entity<TextInput>) -> impl IntoElement {
-    frame()
-        .flex_1()
-        .h(px(26.0))
-        .px(px(8.0))
-        .child(input.clone())
-}
-
-fn area_box(area: &Entity<TextArea>, shown: RangeInclusive<usize>, cx: &gpui::App) -> Div {
+fn area_box(
+    area: &Entity<TextArea>,
+    shown: RangeInclusive<usize>,
+    cx: &gpui::App,
+) -> Field<TextArea> {
     let rows = area.read(cx).rows().clamp(*shown.start(), *shown.end());
-    frame()
-        .h(px(TextArea::height_for_rows(rows) + 2.0))
-        .child(area.clone())
+    field_box(area).h(px(TextArea::height_for_rows(rows) + 2.0))
 }
 
-fn labelled(label: String, hint: Option<String>, control: impl IntoElement) -> Div {
+fn labelled(
+    label: String,
+    hint: Option<String>,
+    error: Option<String>,
+    control: impl IntoElement,
+) -> Div {
     div()
         .flex()
         .flex_col()
         .min_w_0()
         .gap(px(4.0))
-        .child(div().text_size(px(12.0)).child(label))
+        .child(div().text_size(theme::TEXT_SM).child(label))
         .child(control)
+        .when_some(error, |s, e| s.child(error_note(e.into())))
         .when_some(hint, |s, hint| {
             s.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(hint),
             )
         })
-}
-
-/// Bordered section: header (title, optional count badge, optional right-side action) then body.
-pub(super) fn card(
-    title: &str,
-    count: Option<usize>,
-    action: Option<AnyElement>,
-    body: Vec<AnyElement>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w(px(CARD_MIN_W))
-        .p(px(10.0))
-        .gap(px(6.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(theme::border_subtle())
-        .bg(theme::bg_panel())
-        .shadow(theme::shadow_raised())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(title.to_string()),
-                        )
-                        .when_some(count, |s, n| {
-                            s.child(
-                                div()
-                                    .px(px(6.0))
-                                    .rounded(px(8.0))
-                                    .bg(theme::hover())
-                                    .text_size(px(11.0))
-                                    .text_color(theme::text_muted())
-                                    .child(n.to_string()),
-                            )
-                        }),
-                )
-                .when_some(action, |s, a| s.child(a)),
-        )
-        .children(body)
-}
-
-pub(super) fn icon_button(
-    id: impl Into<gpui::ElementId>,
-    glyph: Icon,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    crate::ui::components::icon_button::icon_button(
-        id,
-        icon(glyph, px(14.0)).text_color(theme::text_muted()),
-    )
-    .on_click(on_click)
-}
-
-/// Hairline between list rows: every row but the first gets a top border.
-pub(super) fn row_base(index: usize) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .py(px(5.0))
-        .when(index > 0, |s| {
-            s.border_t_1().border_color(theme::border_subtle())
-        })
-}
-
-pub(super) fn muted_note(text: gpui::SharedString) -> impl IntoElement {
-    div()
-        .mt(px(6.0))
-        .text_size(px(12.0))
-        .text_color(theme::text_muted())
-        .child(text)
 }
 
 fn segment(
@@ -249,8 +162,11 @@ fn segment(
         .h(px(26.0))
         .px(px(12.0))
         .rounded(px(4.0))
-        .text_size(px(12.5))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .text_size(theme::TEXT_SM)
         .cursor_pointer()
+        .tabbable()
         .when(active, |s| {
             s.bg(theme::hover())
                 .text_color(theme::text())
@@ -264,27 +180,24 @@ fn segment(
         .child(label.into())
 }
 
-fn group_heading(title: String, count: usize) -> impl IntoElement {
+fn counted(label: String, count: usize) -> SharedString {
+    format!("{label} ({count})").into()
+}
+
+fn token_badge(tokens: u32) -> Div {
     div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .mt(px(6.0))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .px(px(6.0))
-                .rounded(px(8.0))
-                .bg(theme::hover())
-                .text_size(px(11.0))
-                .text_color(theme::text_muted())
-                .child(count.to_string()),
-        )
+        .flex_none()
+        .px(px(6.0))
+        .rounded(px(4.0))
+        .bg(theme::hover())
+        .text_size(theme::TEXT_XS)
+        .text_color(theme::text_muted())
+        .child(t_args("skills.tokens_short", &[("n", &tokens.to_string())]))
+}
+
+/// Room for a control a row lacks, so the ones beside it stay in one column.
+fn slot(width: f32) -> Div {
+    div().flex_none().w(px(width))
 }
 
 fn result_text(name: String, lines: Vec<String>) -> impl IntoElement {
@@ -296,14 +209,14 @@ fn result_text(name: String, lines: Vec<String>) -> impl IntoElement {
         .child(
             div()
                 .truncate()
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .text_color(theme::text())
                 .child(name),
         )
         .children(lines.into_iter().filter(|l| !l.is_empty()).map(|l| {
             div()
                 .truncate()
-                .text_size(px(11.0))
+                .text_size(theme::TEXT_XS)
                 .text_color(theme::text_muted())
                 .child(l)
         }))
@@ -329,10 +242,10 @@ impl SkillsPage {
             cx.new(|cx| TextInput::new(t("skills.installed_filter_placeholder"), cx));
         let args_input = cx.new(|cx| TextInput::new("", cx));
         let new_name_input = cx.new(|cx| TextInput::new(t("skills.new.name_placeholder"), cx));
-        let new_desc_input = cx.new(TextArea::new);
+        let new_desc_input = cx.new(|cx| TextArea::new(cx).tab_moves_focus());
         let new_hint_input = cx.new(|cx| TextInput::new(t("skills.new.hint_placeholder"), cx));
         let new_tools_input = cx.new(|cx| TextInput::new(t("skills.new.tools_placeholder"), cx));
-        let new_instructions_input = cx.new(TextArea::new);
+        let new_instructions_input = cx.new(|cx| TextArea::new(cx).tab_moves_focus());
         let mut subs = vec![
             cx.subscribe(&args_input, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Submit) {
@@ -362,6 +275,20 @@ impl SkillsPage {
                 }
             }),
         ];
+        subs.push(
+            cx.subscribe(&new_name_input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed) {
+                    this.clear_error(NewErrorSlot::Name, cx);
+                }
+            }),
+        );
+        subs.push(
+            cx.subscribe(&new_desc_input, |this, _, ev: &TextAreaEvent, cx| {
+                if matches!(ev, TextAreaEvent::Changed) {
+                    this.clear_error(NewErrorSlot::Description, cx);
+                }
+            }),
+        );
         for input in [&new_name_input, &new_hint_input, &new_tools_input] {
             subs.push(cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Submit) {
@@ -380,6 +307,9 @@ impl SkillsPage {
         }
         Self {
             scrollbar: Scrollbar::new(),
+            globals_scroll: SmoothScroll::new(),
+            pool_scroll: SmoothScroll::new(),
+            market_scroll: SmoothScroll::new(),
             stores,
             tab: SkillsTab::Installed,
             discover: DiscoverTab::Repos,
@@ -398,21 +328,30 @@ impl SkillsPage {
             new_manual_only: false,
             new_error: None,
             install_global: false,
-            confirm_remove: None,
             editing_args: None,
             args_input,
+            args_focus: cx.focus_handle(),
             menu_focus: cx.focus_handle(),
             model_menu: None,
-            installed_scroll: SmoothScroll::new(),
-            market_scroll: SmoothScroll::new(),
-            pool_scroll: SmoothScroll::new(),
-            globals_scroll: SmoothScroll::new(),
-            inherited_scroll: SmoothScroll::new(),
             _subs: subs,
         }
     }
 
-    fn open_args(&mut self, project: String, skill: String, hint: String, cx: &mut Context<Self>) {
+    fn clear_error(&mut self, field: NewErrorSlot, cx: &mut Context<Self>) {
+        if self.new_error.as_ref().is_some_and(|(f, _)| *f == field) {
+            self.new_error = None;
+            cx.notify();
+        }
+    }
+
+    fn open_args(
+        &mut self,
+        project: String,
+        skill: String,
+        hint: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current = self
             .stores
             .projects
@@ -425,6 +364,7 @@ impl SkillsPage {
             i.set_value(current, cx);
         });
         self.editing_args = Some((project, skill));
+        window.focus(&self.args_input.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -439,72 +379,36 @@ impl SkillsPage {
         cx.notify();
     }
 
+    fn close_args(&mut self, cx: &mut Context<Self>) {
+        self.editing_args = None;
+        cx.notify();
+    }
+
     fn args_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, skill) = self.editing_args.as_ref()?;
+        let card = modal::card(420.0, t_args("skills.args.title", &[("name", skill)]))
+            .child(input_field(&self.args_input))
+            .child(
+                modal::actions_row()
+                    .child(button(
+                        "skill-args-cancel",
+                        t("common.cancel"),
+                        ButtonVariant::Secondary,
+                        cx.listener(|this, _, _, cx| this.close_args(cx)),
+                    ))
+                    .child(button(
+                        "skill-args-save",
+                        t("common.save"),
+                        ButtonVariant::Classic,
+                        cx.listener(|this, _, _, cx| this.save_args(cx)),
+                    )),
+            );
+        let page = cx.entity();
         Some(
-            div()
-                .id("skill-args-overlay")
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(16.0))
-                .bg(theme::scrim())
-                .occlude()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.editing_args = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .id("skill-args-modal")
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.0))
-                        .w(px(420.0))
-                        .max_w_full()
-                        .p(px(20.0))
-                        .bg(theme::bg_modal())
-                        .shadow(theme::shadow_modal())
-                        .border_1()
-                        .border_color(theme::border_subtle())
-                        .rounded(px(14.0))
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(theme::text())
-                                .child(t_args("skills.args.title", &[("name", skill)])),
-                        )
-                        .child(div().flex().child(field(&self.args_input)))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(button(
-                                    "skill-args-cancel",
-                                    t("common.cancel"),
-                                    ButtonVariant::Secondary,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.editing_args = None;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(button(
-                                    "skill-args-save",
-                                    t("common.save"),
-                                    ButtonVariant::Classic,
-                                    cx.listener(|this, _, _, cx| this.save_args(cx)),
-                                )),
-                        ),
-                )
-                .into_any_element(),
+            modal::modal(&self.args_focus, card, move |_, cx| {
+                page.update(cx, |this, cx| this.close_args(cx))
+            })
+            .into_any_element(),
         )
     }
 
@@ -585,6 +489,44 @@ impl SkillsPage {
         });
     }
 
+    /// Ask before `remove` runs on the project that was selected when asked.
+    fn ask_remove(
+        &mut self,
+        title: String,
+        body: String,
+        remove: impl FnOnce(&mut SkillsStore, &mut Context<SkillsStore>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.stores.skills.read(cx).project.clone();
+        let store = self.stores.skills.clone();
+        let options =
+            ConfirmOptions::new(title, body).labels(t("common.remove"), t("common.cancel"));
+        confirm::ask(cx, options, move |answer, _, cx| {
+            if answer == Some(true) {
+                store.update(cx, |s, cx| {
+                    if s.project == project {
+                        remove(s, cx);
+                    }
+                });
+            }
+        });
+    }
+
+    fn ask_uninstall(&mut self, name: String, body_key: &str, cx: &mut Context<Self>) {
+        let title = t_args("skills.remove.title", &[("name", &name)]);
+        self.ask_remove(title, t(body_key), move |s, cx| s.uninstall(name, cx), cx);
+    }
+
+    fn ask_remove_repo(&mut self, repo: String, cx: &mut Context<Self>) {
+        let title = t_args("skills.remove_repo.title", &[("repo", &repo)]);
+        let body = t("skills.remove_repo.body");
+        self.ask_remove(title, body, move |s, cx| s.remove_repo(repo, cx), cx);
+    }
+
+    fn busy(&self, cx: &gpui::App) -> bool {
+        self.stores.skills.read(cx).busy.is_some()
+    }
+
     fn submit_search(&mut self, cx: &mut Context<Self>) {
         let term = self.search_input.read(cx).value().trim().to_string();
         if term.is_empty() {
@@ -597,6 +539,10 @@ impl SkillsPage {
     }
 
     fn submit_init(&mut self, cx: &mut Context<Self>) {
+        // The store would drop it, and the text with it.
+        if self.busy(cx) {
+            return;
+        }
         let repo = self.init_repo_input.read(cx).value().trim().to_string();
         self.init_repo_input.update(cx, |i, cx| i.set_value("", cx));
         let repo = (!repo.is_empty()).then_some(repo);
@@ -605,7 +551,7 @@ impl SkillsPage {
 
     fn submit_repo(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo_input.read(cx).value().trim().to_string();
-        if repo.is_empty() {
+        if repo.is_empty() || self.busy(cx) {
             return;
         }
         self.repo_input.update(cx, |i, cx| i.set_value("", cx));
@@ -666,18 +612,21 @@ impl SkillsPage {
         };
         let desc_chars = collapse_whitespace(&draft.description).chars().count();
         let error = if name.is_empty() {
-            Some(t("skills.new.err_empty"))
+            Some((NewErrorSlot::Name, t("skills.new.err_empty")))
         } else if !valid_skill_name(&name) {
-            Some(t("skills.new.err_invalid"))
+            Some((NewErrorSlot::Name, t("skills.new.err_invalid")))
         } else if desc_chars == 0 {
-            Some(t("skills.new.err_desc"))
+            Some((NewErrorSlot::Description, t("skills.new.err_desc")))
         } else if desc_chars > DESC_MAX_CHARS {
-            Some(t_args(
-                "skills.new.err_desc_long",
-                &[
-                    ("n", &desc_chars.to_string()),
-                    ("max", &DESC_MAX_CHARS.to_string()),
-                ],
+            Some((
+                NewErrorSlot::Description,
+                t_args(
+                    "skills.new.err_desc_long",
+                    &[
+                        ("n", &desc_chars.to_string()),
+                        ("max", &DESC_MAX_CHARS.to_string()),
+                    ],
+                ),
             ))
         } else {
             None
@@ -689,14 +638,15 @@ impl SkillsPage {
         }
         let dir = project.join(".claude").join("skills").join(&name);
         if dir.exists() {
-            self.new_error = Some(t("skills.new.err_exists"));
+            self.new_error = Some((NewErrorSlot::Name, t("skills.new.err_exists")));
             cx.notify();
             return;
         }
         let written = std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(dir.join("SKILL.md"), draft.to_markdown()));
         if let Err(e) = written {
-            self.new_error = Some(t_args("skills.new.err_write", &[("error", &e.to_string())]));
+            let message = t_args("skills.new.err_write", &[("error", &e.to_string())]);
+            self.new_error = Some((NewErrorSlot::Form, message));
             cx.notify();
             return;
         }
@@ -745,7 +695,17 @@ impl SkillsPage {
     }
 
     fn new_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let error = self.new_error.clone();
+        let error_at = |field: NewErrorSlot| {
+            self.new_error
+                .as_ref()
+                .filter(|(f, _)| *f == field)
+                .map(|(_, message)| message.clone())
+        };
+        let (name_error, desc_error, form_error) = (
+            error_at(NewErrorSlot::Name),
+            error_at(NewErrorSlot::Description),
+            error_at(NewErrorSlot::Form),
+        );
         let choices = |values: &[&str], label: fn(&str) -> SharedString| {
             std::iter::once(t("skills.new.default").into())
                 .chain(values[1..].iter().map(|v| label(v)))
@@ -762,21 +722,16 @@ impl SkillsPage {
             .flex_col()
             .gap(px(12.0))
             .max_w(px(640.0))
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .text_size(px(12.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(t("skills.new.title")),
-            )
             .child(labelled(
                 t("skills.new.name"),
                 None,
-                div().flex().child(field(&self.new_name_input)),
+                name_error,
+                input_field(&self.new_name_input),
             ))
             .child(labelled(
                 t("skills.new.desc"),
                 Some(t("skills.new.desc_hint")),
+                desc_error,
                 area_box(&self.new_desc_input, DESC_ROWS, cx),
             ))
             .child(
@@ -785,7 +740,8 @@ impl SkillsPage {
                         labelled(
                             t("skills.new.hint"),
                             None,
-                            div().flex().child(field(&self.new_hint_input)),
+                            None,
+                            input_field(&self.new_hint_input),
                         )
                         .flex_1(),
                     )
@@ -793,15 +749,16 @@ impl SkillsPage {
                         labelled(
                             t("skills.new.tools"),
                             Some(t("skills.new.tools_hint")),
-                            div().flex().child(field(&self.new_tools_input)),
+                            None,
+                            input_field(&self.new_tools_input),
                         )
                         .flex_1(),
                     ),
             )
             .child(
                 pair()
-                    .child(labelled(t("skills.new.model"), None, model).flex_1())
-                    .child(labelled(t("skills.new.effort"), None, effort).flex_1()),
+                    .child(labelled(t("skills.new.model"), None, None, model).flex_1())
+                    .child(labelled(t("skills.new.effort"), None, None, effort).flex_1()),
             )
             .child(div().flex().child(checkbox(
                 "new-manual-only",
@@ -817,21 +774,20 @@ impl SkillsPage {
             .child(labelled(
                 t("skills.new.instructions"),
                 Some(t("skills.new.instructions_hint")),
+                None,
                 area_box(&self.new_instructions_input, INSTRUCTIONS_ROWS, cx),
             ))
-            .when_some(error, |s, e| {
-                s.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme::warning())
-                        .child(e),
-                )
-            })
-            .child(div().flex().child(small_button(
-                "create-skill",
-                t("skills.new.create"),
-                cx.listener(|this, _, _, cx| this.submit_new(cx)),
-            )))
+            .when_some(form_error, |s, e| s.child(error_note(e.into())))
+            .child(
+                div().flex().child(
+                    small_primary_button(
+                        "create-skill",
+                        t("skills.new.create"),
+                        cx.listener(|this, _, _, cx| this.submit_new(cx)),
+                    )
+                    .h(px(FIELD_H)),
+                ),
+            )
             .into_any_element()
     }
 
@@ -848,23 +804,29 @@ impl SkillsPage {
             self.tab == tab,
             cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
-                this.confirm_remove = None;
                 cx.notify();
             }),
         )
     }
 
-    fn installed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Declared in spm.json plus anything on disk.
+    fn installed_names(&self, cx: &gpui::App) -> BTreeSet<String> {
+        let snapshot = &self.stores.skills.read(cx).snapshot;
+        let mut names: BTreeSet<String> = snapshot.installed.iter().cloned().collect();
+        if let Some(m) = &snapshot.manifest {
+            names.extend(m.skills.keys().cloned());
+        }
+        names
+    }
+
+    fn installed_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut names = self.installed_names(cx);
         let skills = self.stores.skills.read(cx);
+        let idle = skills.busy.is_none();
         let manifest = skills.snapshot.manifest.clone();
         let doctor = skills.doctor.clone();
         let on_disk_set: BTreeSet<String> = skills.snapshot.installed.iter().cloned().collect();
         let outdated_set = skills.outdated.clone();
-        // Declared in spm.json plus anything on disk.
-        let mut names = on_disk_set.clone();
-        if let Some(m) = &manifest {
-            names.extend(m.skills.keys().cloned());
-        }
         let filter = self
             .installed_filter_input
             .read(cx)
@@ -886,12 +848,20 @@ impl SkillsPage {
         let model_hint: SharedString = t("skills.model.hint").into();
         let hints = skills.snapshot.hints.clone();
         let declared_models = skills.declared_models.clone();
-        let confirming = self.confirm_remove.clone();
         let shadowed = if self.on_global(cx) {
             BTreeSet::new()
         } else {
             skills.snapshot.shadowed.clone()
         };
+        let is_market = |name: &str| {
+            manifest
+                .as_ref()
+                .and_then(|m| m.skills.get(name))
+                .is_some_and(serde_json::Value::is_object)
+        };
+        let any_latest = names
+            .iter()
+            .any(|n| is_market(n) && outdated_set.contains(n));
 
         let rows: Vec<AnyElement> = names
             .into_iter()
@@ -905,9 +875,10 @@ impl SkillsPage {
                         .find(|s| s.name == name)
                         .map(|s| s.description_tokens)
                 });
-                let entry = manifest.as_ref().and_then(|m| m.skills.get(&name));
-                let is_market = entry.is_some_and(serde_json::Value::is_object);
-                let in_manifest = entry.is_some();
+                let in_manifest = manifest
+                    .as_ref()
+                    .is_some_and(|m| m.skills.contains_key(&name));
+                let latest = is_market(&name) && outdated_set.contains(&name);
                 let route = project_id
                     .clone()
                     .filter(|_| on_disk)
@@ -935,49 +906,59 @@ impl SkillsPage {
                     .clone()
                     .filter(|_| on_disk)
                     .zip(hints.get(&name).cloned());
-                let is_outdated = outdated_set.contains(&name);
                 let sync_name = name.clone();
                 let latest_name = name.clone();
-                let is_confirming = confirming.as_deref() == Some(name.as_str());
+                let remove_name = name.clone();
 
-                let actions: AnyElement = if is_confirming {
-                    let remove_name = name.clone();
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(small_button(
-                            gpui::SharedString::from(format!("rm-confirm-{name}")),
-                            t("common.remove"),
-                            cx.listener(move |this, _, _, cx| {
-                                this.confirm_remove = None;
-                                let n = remove_name.clone();
-                                this.stores.skills.update(cx, |s, cx| s.uninstall(n, cx));
+                let title = div()
+                    .id(SharedString::from(format!("open-skill-{name}")))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .m(px(-1.0))
+                    .when_some(route, |s, route| {
+                        s.tabbable()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::hover()))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(Navigate(route.clone()));
+                            }))
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme::TEXT_MD)
+                            .text_color(if on_disk {
+                                theme::text()
+                            } else {
+                                theme::warning()
+                            })
+                            .child(if on_disk {
+                                name.clone()
+                            } else {
+                                t_args("skills.not_installed", &[("name", &name)])
                             }),
-                        ))
-                        .child(small_button(
-                            gpui::SharedString::from(format!("rm-cancel-{name}")),
-                            t("common.cancel"),
-                            cx.listener(|this, _, _, cx| {
-                                this.confirm_remove = None;
-                                cx.notify();
-                            }),
-                        ))
-                        .into_any_element()
-                } else {
-                    let ask_name = name.clone();
-                    icon_button(
-                        gpui::SharedString::from(format!("rm-skill-{name}")),
-                        Icon::Trash,
-                        cx.listener(move |this, _, _, cx| {
-                            this.confirm_remove = Some(ask_name.clone());
-                            cx.notify();
-                        }),
                     )
-                    .tooltip(tooltip(t("common.remove")))
-                    .into_any_element()
-                };
+                    .when_some(source, |s, src| {
+                        s.child(
+                            div()
+                                .truncate()
+                                .text_size(theme::TEXT_XS)
+                                .text_color(theme::text_muted())
+                                .child(src),
+                        )
+                    })
+                    .when_some(args, |s, a| {
+                        s.child(
+                            div()
+                                .truncate()
+                                .text_size(theme::TEXT_XS)
+                                .text_color(theme::text_muted())
+                                .child(t_args("skills.args.label", &[("args", &a)])),
+                        )
+                    });
 
                 row_base(i)
                     .when(!on_disk, |s| {
@@ -995,81 +976,38 @@ impl SkillsPage {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .id(gpui::SharedString::from(format!("open-skill-{name}")))
-                                    .flex()
-                                    .flex_col()
-                                    .rounded(px(4.0))
-                                    .when_some(route, |s, route| {
-                                        s.cursor_pointer().hover(|s| s.bg(theme::hover())).on_click(
-                                            cx.listener(move |_, _, _, cx| {
-                                                cx.emit(Navigate(route.clone()));
-                                            }),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(13.0))
-                                            .text_color(if on_disk {
-                                                theme::text()
-                                            } else {
-                                                theme::warning()
-                                            })
-                                            .child(if on_disk {
-                                                name.clone()
-                                            } else {
-                                                t_args("skills.not_installed", &[("name", &name)])
-                                            }),
-                                    )
-                                    .when_some(source, |s, src| {
-                                        s.child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(11.0))
-                                                .text_color(theme::text_muted())
-                                                .child(src),
-                                        )
-                                    })
-                                    .when_some(args.clone(), |s, a| {
-                                        s.child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(11.0))
-                                                .text_color(theme::text_muted())
-                                                .child(t_args(
-                                                    "skills.args.label",
-                                                    &[("args", &a)],
-                                                )),
-                                        )
-                                    }),
-                            )
+                            .child(title)
                             .when(on_disk && shadowed.contains(&name), |s| {
                                 let (rm_name, use_name) = (name.clone(), name.clone());
                                 s.child(
                                     div()
                                         .flex()
+                                        // Narrow windows put the buttons under the note.
+                                        .flex_wrap()
                                         .items_center()
                                         .gap(px(6.0))
                                         .child(
                                             div()
-                                                .truncate()
-                                                .text_size(px(11.0))
+                                                .text_size(theme::TEXT_XS)
                                                 .text_color(theme::text_muted())
                                                 .child(t("skills.also_global")),
                                         )
-                                        .child(small_button(
-                                            gpui::SharedString::from(format!("shadow-rm-{name}")),
+                                        .child(small_button_enabled(
+                                            SharedString::from(format!("shadow-rm-{name}")),
                                             t("skills.remove_project_copy"),
+                                            idle,
                                             cx.listener(move |this, _, _, cx| {
-                                                this.confirm_remove = Some(rm_name.clone());
-                                                cx.notify();
+                                                this.ask_uninstall(
+                                                    rm_name.clone(),
+                                                    "skills.remove_project_copy.body",
+                                                    cx,
+                                                );
                                             }),
                                         ))
-                                        .child(small_button(
-                                            gpui::SharedString::from(format!("shadow-use-{name}")),
+                                        .child(small_button_enabled(
+                                            SharedString::from(format!("shadow-use-{name}")),
                                             t("skills.use_global"),
+                                            idle,
                                             cx.listener(move |this, _, _, cx| {
                                                 let n = use_name.clone();
                                                 this.stores
@@ -1080,39 +1018,28 @@ impl SkillsPage {
                                 )
                             }),
                     )
-                    .when_some(cost, |s, tokens| {
-                        s.child(
-                            div()
-                                .flex_none()
-                                .px(px(6.0))
-                                .rounded(px(4.0))
-                                .bg(theme::hover())
-                                .text_size(px(11.0))
-                                .text_color(theme::text_muted())
-                                .child(t_args(
-                                    "skills.tokens_short",
-                                    &[("n", &tokens.to_string())],
-                                )),
+                    .when_some(cost, |s, tokens| s.child(token_badge(tokens)))
+                    .child(if in_manifest {
+                        glyph_button_enabled(
+                            SharedString::from(format!("sync-skill-{name}")),
+                            Icon::Sync,
+                            idle,
+                            cx.listener(move |this, _, _, cx| {
+                                let n = sync_name.clone();
+                                this.stores.skills.update(cx, |s, cx| s.update_one(n, cx));
+                            }),
                         )
+                        .tooltip(tooltip(t("skills.update_one")))
+                        .into_any_element()
+                    } else {
+                        slot(24.0).into_any_element()
                     })
-                    .when(in_manifest, |s| {
-                        s.child(
-                            icon_button(
-                                gpui::SharedString::from(format!("sync-skill-{name}")),
-                                Icon::Refresh,
-                                cx.listener(move |this, _, _, cx| {
-                                    let n = sync_name.clone();
-                                    this.stores.skills.update(cx, |s, cx| s.update_one(n, cx));
-                                }),
-                            )
-                            .tooltip(tooltip(t("skills.update_all"))),
-                        )
-                    })
-                    .when(is_market && is_outdated, |s| {
-                        s.child(
-                            icon_button(
-                                gpui::SharedString::from(format!("latest-skill-{name}")),
+                    .when(any_latest, |s| {
+                        s.child(if latest {
+                            glyph_button_enabled(
+                                SharedString::from(format!("latest-skill-{name}")),
                                 Icon::Download,
+                                idle,
                                 cx.listener(move |this, _, _, cx| {
                                     let n = latest_name.clone();
                                     this.stores
@@ -1120,67 +1047,86 @@ impl SkillsPage {
                                         .update(cx, |s, cx| s.update_latest(n, cx));
                                 }),
                             )
-                            .tooltip(tooltip(t("skills.update_latest"))),
-                        )
+                            .tooltip(tooltip(t("skills.update_latest")))
+                            .into_any_element()
+                        } else {
+                            slot(24.0).into_any_element()
+                        })
                     })
-                    .when_some(pick_model, |s, pid| {
-                        let skill = name.clone();
-                        s.child(model_button(
-                            SharedString::from(format!("model-skill-{name}")),
-                            model.as_deref(),
-                            &default_label,
-                            &hint,
-                            cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                                let menu = ModelMenu {
-                                    key: skill.clone(),
-                                    position: e.position(),
-                                };
-                                this.model_menu = Some((pid.clone(), menu));
-                                window.focus(&this.menu_focus, cx);
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    // An empty slot keeps the model selectors in one column.
-                    .when(on_disk && edit_args.is_none(), |s| {
-                        s.child(div().flex_none().size(px(24.0)))
-                    })
-                    .when_some(edit_args, |s, (pid, hint)| {
-                        let skill = name.clone();
-                        s.child(
-                            icon_button(
-                                gpui::SharedString::from(format!("args-skill-{name}")),
-                                Icon::Pencil,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open_args(pid.clone(), skill.clone(), hint.clone(), cx);
-                                }),
-                            )
-                            .tooltip(tooltip(t("skills.args.edit"))),
-                        )
-                    })
-                    .when_some(play, |s, (pid, input)| {
-                        s.child(
-                            icon_button(
-                                gpui::SharedString::from(format!("play-skill-{name}")),
-                                Icon::Play,
-                                cx.listener(move |_, _, _, cx| {
-                                    let flags = LaunchFlags {
-                                        model: model.clone(),
-                                        ..Default::default()
+                    .child(match pick_model {
+                        Some(pid) => {
+                            let skill = name.clone();
+                            model_button(
+                                SharedString::from(format!("model-skill-{name}")),
+                                model.as_deref(),
+                                &default_label,
+                                &hint,
+                                cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                    let menu = ModelMenu {
+                                        key: skill.clone(),
+                                        position: e.position(),
                                     };
-                                    sessions::begin_new_on(&pid, Some(input.clone()), flags, cx);
-                                    cx.emit(Navigate(Route::Sessions));
+                                    this.model_menu = Some((pid.clone(), menu));
+                                    window.focus(&this.menu_focus, cx);
+                                    cx.notify();
                                 }),
                             )
-                            .tooltip(tooltip(t("skills.run"))),
-                        )
+                        }
+                        None => slot(128.0).into_any_element(),
                     })
-                    .child(actions)
+                    .child(match edit_args {
+                        Some((pid, hint)) => {
+                            let skill = name.clone();
+                            glyph_button(
+                                SharedString::from(format!("args-skill-{name}")),
+                                Icon::Pencil,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.open_args(
+                                        pid.clone(),
+                                        skill.clone(),
+                                        hint.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .tooltip(tooltip(t("skills.args.edit")))
+                            .into_any_element()
+                        }
+                        None => slot(24.0).into_any_element(),
+                    })
+                    .child(match play {
+                        Some((pid, input)) => glyph_button(
+                            SharedString::from(format!("play-skill-{name}")),
+                            Icon::Play,
+                            cx.listener(move |_, _, _, cx| {
+                                let flags = LaunchFlags {
+                                    model: model.clone(),
+                                    ..Default::default()
+                                };
+                                sessions::begin_new_on(&pid, Some(input.clone()), flags, cx);
+                                cx.emit(Navigate(Route::Sessions));
+                            }),
+                        )
+                        .tooltip(tooltip(t("skills.run")))
+                        .into_any_element(),
+                        None => slot(24.0).into_any_element(),
+                    })
+                    .child(
+                        glyph_button_enabled(
+                            SharedString::from(format!("rm-skill-{name}")),
+                            Icon::Trash,
+                            idle,
+                            cx.listener(move |this, _, _, cx| {
+                                this.ask_uninstall(remove_name.clone(), "skills.remove.body", cx);
+                            }),
+                        )
+                        .tooltip(tooltip(t("common.remove"))),
+                    )
                     .into_any_element()
             })
             .collect();
 
-        let count = rows.len();
         div()
             .flex()
             .flex_col()
@@ -1188,77 +1134,86 @@ impl SkillsPage {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .child(group_heading(t("skills.tab.installed"), count))
+                    .gap(px(8.0))
+                    .child(
+                        input_field(&self.installed_filter_input)
+                            .flex_1()
+                            .min_w(px(260.0)),
+                    )
+                    // One group, so the buttons move under the filter together.
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(small_button(
-                                "run-doctor",
-                                t("skills.measure"),
-                                cx.listener(|this, _, _, cx| {
-                                    this.stores.skills.update(cx, |s, cx| s.run_doctor(cx));
-                                }),
-                            ))
-                            .child(small_button(
-                                "update-skills",
-                                t("skills.update_all"),
-                                cx.listener(|this, _, _, cx| {
-                                    this.stores.skills.update(cx, |s, cx| s.update_all(cx));
-                                }),
-                            )),
+                            .gap(px(8.0))
+                            .child(
+                                small_button_enabled(
+                                    "run-doctor",
+                                    t("skills.measure"),
+                                    idle,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.stores.skills.update(cx, |s, cx| s.run_doctor(cx));
+                                    }),
+                                )
+                                .h(px(FIELD_H)),
+                            )
+                            .child(
+                                small_button_enabled(
+                                    "update-skills",
+                                    t("skills.update_all"),
+                                    idle,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.stores.skills.update(cx, |s, cx| s.update_all(cx));
+                                    }),
+                                )
+                                .h(px(FIELD_H)),
+                            ),
                     ),
             )
-            .child(field(&self.installed_filter_input))
-            .when(count == 0, |s| {
+            .child(if rows.is_empty() {
                 let key = if filter.is_empty() {
                     "skills.none_installed"
                 } else {
                     "skills.no_match"
                 };
-                s.child(muted_note(t(key).into()))
+                muted_note(t(key).into()).into_any_element()
+            } else {
+                framed_list(rows).into_any_element()
             })
-            .child(
-                self.installed_scroll.framed(
-                    div()
-                        .id("skills-installed")
-                        .flex()
-                        .flex_col()
-                        .max_h(px(INSTALLED_MAX_H))
-                        .children(rows),
-                    window,
-                ),
-            )
             .into_any_element()
     }
 
     fn discover_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let installed = self.installed_names(cx);
+        let on_global = self.on_global(cx);
+        let install_global = self.install_global && !on_global;
         let skills = self.stores.skills.read(cx);
-        let mut installed: BTreeSet<String> = skills.snapshot.installed.iter().cloned().collect();
-        if let Some(m) = &skills.snapshot.manifest {
-            installed.extend(m.skills.keys().cloned());
-        }
-        let filter = self.search_input.read(cx).value().trim().to_lowercase();
+        let idle = skills.busy.is_none();
+        let term = self.search_input.read(cx).value().trim().to_lowercase();
         let pool: Vec<_> = skills
             .available
             .iter()
             .filter(|a| !installed.contains(&a.name))
             .filter(|a| {
-                filter.is_empty()
-                    || a.name.to_lowercase().contains(&filter)
-                    || a.description.to_lowercase().contains(&filter)
+                term.is_empty()
+                    || a.name.to_lowercase().contains(&term)
+                    || a.description.to_lowercase().contains(&term)
             })
             .cloned()
             .collect();
+        let taken: BTreeSet<String> = if install_global {
+            let globals = skills.snapshot.globals.iter();
+            globals.map(|g| g.name.clone()).collect()
+        } else {
+            installed
+        };
         let available_error = skills.available_error.clone();
+        let available_loading = skills.available_loading;
         let hits = skills.hits.clone();
         let search_error = skills.search_error.clone();
         let searching = skills.searching;
-        let on_global = self.on_global(cx);
-        let install_global = self.install_global && !on_global;
+        let searched = skills.searched;
 
         let pool_rows: Vec<AnyElement> = pool
             .into_iter()
@@ -1271,15 +1226,15 @@ impl SkillsPage {
                         vec![a.repo.clone(), a.description.clone()],
                     ))
                     .child(
-                        icon_button(
-                            gpui::SharedString::from(format!("add-skill-{}", a.name)),
+                        glyph_button_enabled(
+                            SharedString::from(format!("add-skill-{}", a.name)),
                             Icon::Plus,
+                            idle,
                             cx.listener(move |this, _, _, cx| {
                                 let n = install_name.clone();
-                                let global = install_global;
                                 this.stores
                                     .skills
-                                    .update(cx, |s, cx| s.install(vec![n], global, cx));
+                                    .update(cx, |s, cx| s.install(vec![n], install_global, cx));
                             }),
                         )
                         .tooltip(tooltip(t("skills.review.install"))),
@@ -1287,9 +1242,7 @@ impl SkillsPage {
                     .into_any_element()
             })
             .collect();
-        let pool_count = pool_rows.len();
 
-        let hit_count = hits.len();
         let hit_rows: Vec<AnyElement> = hits
             .into_iter()
             .enumerate()
@@ -1301,31 +1254,127 @@ impl SkillsPage {
                 } else {
                     id.clone()
                 };
+                let action = if taken.contains(&h.name) {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(theme::TEXT_XS)
+                        .text_color(theme::text_muted())
+                        .child(icon(Icon::Check, px(12.0)).text_color(theme::success()))
+                        .child(t("skills.installed"))
+                        .into_any_element()
+                } else {
+                    glyph_button_enabled(
+                        SharedString::from(format!("add-hit-{id}")),
+                        Icon::Plus,
+                        idle,
+                        cx.listener(move |this, _, _, cx| {
+                            let hit = hit.clone();
+                            this.stores
+                                .skills
+                                .update(cx, |s, cx| s.review_install_hit(hit, install_global, cx));
+                        }),
+                    )
+                    .tooltip(tooltip(t("skills.review.install")))
+                    .into_any_element()
+                };
                 row_base(i)
                     .child(result_text(
                         h.name.clone(),
                         vec![meta, h.description.clone()],
                     ))
-                    .child(
-                        icon_button(
-                            gpui::SharedString::from(format!("add-hit-{id}")),
-                            Icon::Plus,
-                            cx.listener(move |this, _, _, cx| {
-                                let hit = hit.clone();
-                                let global = install_global;
-                                this.stores
-                                    .skills
-                                    .update(cx, |s, cx| s.review_install_hit(hit, global, cx));
-                            }),
-                        )
-                        .tooltip(tooltip(t("skills.review.install"))),
-                    )
+                    .child(action)
                     .into_any_element()
             })
             .collect();
-        let show_market = hit_count > 0 || searching || search_error.is_some();
+
         let discover = self.discover;
-        let has_filter = !filter.is_empty();
+        let page = cx.entity();
+        let target = (!on_global).then(|| {
+            let page = page.clone();
+            segmented(
+                "install-target",
+                vec![
+                    t("skills.target.project").into(),
+                    t("skills.target.global").into(),
+                ],
+                usize::from(install_global),
+                move |i, _, cx| {
+                    page.update(cx, |this, cx| {
+                        this.install_global = i == 1;
+                        cx.notify();
+                    })
+                },
+            )
+            .h(px(FIELD_H))
+        });
+        let repos_label = counted(t("skills.group.repos"), pool_rows.len());
+        let market_label = if hit_rows.is_empty() || searching {
+            t("skills.group.market").into()
+        } else {
+            counted(t("skills.group.market"), hit_rows.len())
+        };
+        let source = segmented(
+            "discover-source",
+            vec![repos_label, market_label],
+            usize::from(discover == DiscoverTab::Market),
+            move |i, _, cx| {
+                page.update(cx, |this, cx| {
+                    this.discover = if i == 0 {
+                        DiscoverTab::Repos
+                    } else {
+                        DiscoverTab::Market
+                    };
+                    cx.notify();
+                })
+            },
+        );
+
+        let results = match discover {
+            DiscoverTab::Repos => {
+                if let Some(e) = available_error {
+                    error_note(e).into_any_element()
+                } else if !pool_rows.is_empty() {
+                    scroll_list(
+                        &self.pool_scroll,
+                        "skills-pool",
+                        pool_rows,
+                        DISCOVER_CHROME_H,
+                        window,
+                    )
+                    .into_any_element()
+                } else if available_loading {
+                    loading_note("skills-pool-loading", t("skills.loading")).into_any_element()
+                } else if term.is_empty() {
+                    muted_note(t("skills.nothing_to_install").into()).into_any_element()
+                } else {
+                    muted_note(t("skills.no_match").into()).into_any_element()
+                }
+            }
+            DiscoverTab::Market => {
+                if searching {
+                    loading_note("skills-market-searching", t("skills.market.searching"))
+                        .into_any_element()
+                } else if let Some(e) = search_error {
+                    error_note(e).into_any_element()
+                } else if !hit_rows.is_empty() {
+                    scroll_list(
+                        &self.market_scroll,
+                        "skills-market",
+                        hit_rows,
+                        DISCOVER_CHROME_H,
+                        window,
+                    )
+                    .into_any_element()
+                } else if searched {
+                    muted_note(t("skills.market.no_hits").into()).into_any_element()
+                } else {
+                    muted_note(t("skills.search_hint").into()).into_any_element()
+                }
+            }
+        };
 
         div()
             .flex()
@@ -1334,117 +1383,30 @@ impl SkillsPage {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(field(&self.search_input))
-                    .when(!on_global, |s| {
-                        s.child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .p(px(2.0))
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(theme::border_subtle())
-                                .child(segment(
-                                    "target-project",
-                                    t("skills.target.project"),
-                                    !install_global,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.install_global = false;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(segment(
-                                    "target-global",
-                                    t("skills.target.global"),
-                                    install_global,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.install_global = true;
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(segment(
-                        "discover-repos",
-                        t("skills.group.repos"),
-                        discover == DiscoverTab::Repos,
-                        cx.listener(|this, _, _, cx| {
-                            this.discover = DiscoverTab::Repos;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(segment(
-                        "discover-market",
-                        t("skills.group.market"),
-                        discover == DiscoverTab::Market,
-                        cx.listener(|this, _, _, cx| {
-                            this.discover = DiscoverTab::Market;
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .when(discover == DiscoverTab::Repos, |s| {
-                s.child(group_heading(t("skills.group.repos"), pool_count))
-                    .when_some(available_error, |s, e| s.child(muted_note(e)))
-                    .when(pool_count == 0 && !has_filter, |s| {
-                        s.child(muted_note(t("skills.nothing_to_install").into()))
-                    })
-                    .when(pool_count == 0 && has_filter, |s| {
-                        s.child(muted_note(t("skills.no_match").into()))
-                    })
+                    .gap(px(8.0))
+                    .child(input_field(&self.search_input).flex_1().min_w(px(180.0)))
                     .child(
-                        self.pool_scroll.framed(
-                            div()
-                                .id("skills-pool")
-                                .flex()
-                                .flex_col()
-                                .max_h(px(LIST_MAX_H))
-                                .children(pool_rows),
-                            window,
-                        ),
+                        small_button_enabled(
+                            "search-market",
+                            t("skills.search"),
+                            !term.is_empty() && !searching,
+                            cx.listener(|this, _, _, cx| this.submit_search(cx)),
+                        )
+                        .h(px(FIELD_H)),
                     )
-            })
-            .when(discover == DiscoverTab::Market, |s| {
-                s.when(!show_market, |s| {
-                    s.child(muted_note(t("skills.search_hint").into()))
-                })
-                .when(show_market, |s| {
-                    s.child(group_heading(t("skills.group.market"), hit_count))
-                        .when(searching, |s| {
-                            s.child(muted_note(t("skills.market.searching").into()))
-                        })
-                        .when_some(search_error, |s, e| s.child(muted_note(e)))
-                        .when(!searching && hit_count > 0, |s| {
-                            s.child(
-                                self.market_scroll.framed(
-                                    div()
-                                        .id("skills-market")
-                                        .flex()
-                                        .flex_col()
-                                        .max_h(px(LIST_MAX_H))
-                                        .children(hit_rows),
-                                    window,
-                                ),
-                            )
-                        })
-                })
-            })
+                    .children(target),
+            )
+            .child(div().flex().child(source))
+            .child(results)
             .into_any_element()
     }
 
     fn sources_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let skills = self.stores.skills.read(cx);
         let manifest = skills.snapshot.manifest.clone();
-        let is_busy = skills.busy.is_some();
+        let idle = skills.busy.is_none();
         let doctor = skills.doctor.clone();
         let globals = skills.snapshot.globals.clone();
         let repos: Vec<AnyElement> = manifest
@@ -1461,17 +1423,17 @@ impl SkillsPage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text_muted())
                             .child(repo.clone()),
                     )
                     .child(
-                        icon_button(
-                            gpui::SharedString::from(format!("rm-repo-{repo}")),
+                        glyph_button_enabled(
+                            SharedString::from(format!("rm-repo-{repo}")),
                             Icon::Close,
+                            idle,
                             cx.listener(move |this, _, _, cx| {
-                                let r = remove_repo.clone();
-                                this.stores.skills.update(cx, |s, cx| s.remove_repo(r, cx));
+                                this.ask_remove_repo(remove_repo.clone(), cx);
                             }),
                         )
                         .tooltip(tooltip(t("common.remove"))),
@@ -1498,16 +1460,14 @@ impl SkillsPage {
                 let store = skills_store.clone();
                 let toggle_name = g.name.clone();
                 row_base(i)
-                    .when(is_busy, |d| d.opacity(0.5))
-                    .child(checkbox(
-                        gpui::SharedString::from(format!("global-skill-{}", g.name)),
+                    .child(checkbox_enabled(
+                        SharedString::from(format!("global-skill-{}", g.name)),
                         g.name.clone(),
                         g.enabled,
+                        idle,
                         move |on, _, cx| {
-                            if !is_busy {
-                                let n = toggle_name.clone();
-                                store.update(cx, |s, cx| s.set_skill_enabled(n, on, cx));
-                            }
+                            let n = toggle_name.clone();
+                            store.update(cx, |s, cx| s.set_skill_enabled(n, on, cx));
                         },
                     ))
                     .child(
@@ -1515,111 +1475,98 @@ impl SkillsPage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .child(g.description),
                     )
-                    .when_some(cost, |s, tokens| {
-                        s.child(
-                            div()
-                                .flex_none()
-                                .px(px(6.0))
-                                .rounded(px(4.0))
-                                .bg(theme::hover())
-                                .text_size(px(11.0))
-                                .text_color(theme::text_muted())
-                                .child(t_args(
-                                    "skills.tokens_short",
-                                    &[("n", &tokens.to_string())],
-                                )),
-                        )
-                    })
+                    .when_some(cost, |s, tokens| s.child(token_badge(tokens)))
                     .into_any_element()
             })
             .collect();
 
-        let globals_list = self.globals_scroll.framed(
-            div()
-                .id("skills-globals")
-                .flex()
-                .flex_col()
-                .max_h(px(GLOBALS_MAX_H))
-                .children(global_rows),
+        let globals_list = scroll_list(
+            &self.globals_scroll,
+            "skills-globals",
+            global_rows,
+            GLOBALS_CHROME_H,
             window,
         );
 
-        let inherited_group = self.inherited_group(window, cx);
+        let inherited_group = self.inherited_group(cx);
+        let group = || div().flex().flex_col().gap(px(8.0));
 
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .child(group_heading(t("skills.group.sources"), repo_count))
+            .gap(px(16.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(field(&self.repo_input))
-                    .child(small_button(
-                        "add-repo",
-                        t("skills.add_repo"),
-                        cx.listener(|this, _, _, cx| this.submit_repo(cx)),
-                    )),
+                group()
+                    .child(heading(&t("skills.group.sources"), Some(repo_count)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(input_field(&self.repo_input).flex_1())
+                            .child(
+                                small_button_enabled(
+                                    "add-repo",
+                                    t("skills.add_repo"),
+                                    idle,
+                                    cx.listener(|this, _, _, cx| this.submit_repo(cx)),
+                                )
+                                .h(px(FIELD_H)),
+                            ),
+                    )
+                    .when(!repos.is_empty(), |s| s.child(framed_list(repos))),
             )
-            .children(repos)
             .when_some(manifest.as_ref().map(|m| m.isolate), |s, isolate| {
-                s.child(
-                    div()
-                        .mt(px(10.0))
-                        .when(is_busy, |d| d.opacity(0.5))
-                        .child(checkbox(
-                            "skills-isolate",
-                            t("skills.isolate"),
-                            isolate,
-                            move |on, _, cx| {
-                                if !is_busy {
-                                    skills_store.update(cx, |s, cx| s.set_isolate(on, cx));
-                                }
-                            },
-                        )),
-                )
+                s.child(div().flex().child(checkbox_enabled(
+                    "skills-isolate",
+                    t("skills.isolate"),
+                    isolate,
+                    idle,
+                    move |on, _, cx| {
+                        skills_store.update(cx, |s, cx| s.set_isolate(on, cx));
+                    },
+                )))
             })
             .when(show_globals, |s| {
                 s.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(group_heading(t("skills.group.globals"), global_count))
-                        .when(global_count > 0 && !is_busy, |s| {
-                            s.child(small_button(
-                                "toggle-globals",
-                                t(if enable_all {
-                                    "skills.enable_globals"
-                                } else {
-                                    "skills.disable_globals"
+                    group()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(heading(&t("skills.group.globals"), Some(global_count)))
+                                .when(global_count > 0, |s| {
+                                    s.child(small_button_enabled(
+                                        "toggle-globals",
+                                        t(if enable_all {
+                                            "skills.enable_globals"
+                                        } else {
+                                            "skills.disable_globals"
+                                        }),
+                                        idle,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.ask_toggle_globals(enable_all, cx)
+                                        }),
+                                    ))
                                 }),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.ask_toggle_globals(enable_all, cx)
-                                }),
-                            ))
+                        )
+                        .child(if global_count == 0 {
+                            muted_note(t("skills.globals_empty").into()).into_any_element()
+                        } else {
+                            globals_list.into_any_element()
                         }),
                 )
-                .when(global_count == 0, |s| {
-                    s.child(muted_note(t("skills.globals_empty").into()))
-                })
-                .child(globals_list)
             })
             .children(inherited_group)
             .into_any_element()
     }
 
-    fn inherited_group(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn inherited_group(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let skills = self.stores.skills.read(cx);
         let manifest = skills.snapshot.manifest.as_ref()?;
         let (isolate, stop) = (manifest.isolate, manifest.stop_inheritance);
@@ -1627,14 +1574,14 @@ impl SkillsPage {
         if inherited.is_empty() && !stop {
             return None;
         }
-        let is_busy = skills.busy.is_some();
+        let idle = skills.busy.is_none();
         let store = self.stores.skills.clone();
         let count = inherited.len();
         let rows: Vec<AnyElement> = inherited
             .into_iter()
             .enumerate()
             .map(|(i, s)| {
-                let locked = is_busy || stop || s.global_clash;
+                let enabled = idle && !stop && !s.global_clash;
                 let store = store.clone();
                 let toggle_name = s.name.clone();
                 let note = s.global_clash.then(|| {
@@ -1645,16 +1592,14 @@ impl SkillsPage {
                     })
                 });
                 row_base(i)
-                    .when(locked, |d| d.opacity(0.5))
-                    .child(checkbox(
-                        gpui::SharedString::from(format!("inherited-skill-{}", s.name)),
+                    .child(checkbox_enabled(
+                        SharedString::from(format!("inherited-skill-{}", s.name)),
                         s.name.clone(),
                         s.enabled,
+                        enabled,
                         move |on, _, cx| {
-                            if !locked {
-                                let n = toggle_name.clone();
-                                store.update(cx, |s, cx| s.set_skill_enabled(n, on, cx));
-                            }
+                            let n = toggle_name.clone();
+                            store.update(cx, |s, cx| s.set_skill_enabled(n, on, cx));
                         },
                     ))
                     .child(
@@ -1663,7 +1608,7 @@ impl SkillsPage {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .children(
                                 [s.description, s.source.display().to_string()]
@@ -1676,36 +1621,44 @@ impl SkillsPage {
                     .into_any_element()
             })
             .collect();
-        let list = self.inherited_scroll.framed(
-            div()
-                .id("skills-inherited")
-                .flex()
-                .flex_col()
-                .max_h(px(INHERITED_MAX_H))
-                .children(rows),
-            window,
-        );
 
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(group_heading(t("skills.group.inherited"), count))
-                .child(div().when(is_busy, |d| d.opacity(0.5)).child(checkbox(
+                .child(heading(&t("skills.group.inherited"), Some(count)))
+                .child(div().flex().child(checkbox_enabled(
                     "skills-stop-inheritance",
                     t("skills.stop_inheritance"),
                     stop,
+                    idle,
                     move |on, _, cx| {
-                        if !is_busy {
-                            store.update(cx, |s, cx| s.set_stop_inheritance(on, cx));
-                        }
+                        store.update(cx, |s, cx| s.set_stop_inheritance(on, cx));
                     },
                 )))
-                .child(list)
+                .when(!rows.is_empty(), |s| s.child(framed_list(rows)))
                 .into_any_element(),
         )
     }
+}
+
+fn scroll_list(
+    scroll: &SmoothScroll,
+    id: &'static str,
+    rows: Vec<AnyElement>,
+    chrome_h: f32,
+    window: &mut Window,
+) -> Div {
+    let max_h = (window.viewport_size().height - px(chrome_h)).max(px(LIST_MIN_H));
+    let list = scroll.attach(
+        div().id(id).flex().flex_col().max_h(max_h).children(rows),
+        window,
+    );
+    let thumb = scroll.thumb();
+    framed_list(vec![list.into_any_element()])
+        .relative()
+        .children(thumb.map(|t| t.top(px(12.0)).bottom(px(12.0)).right(px(2.0))))
 }
 
 impl Render for SkillsPage {
@@ -1727,11 +1680,13 @@ impl Render for SkillsPage {
         ] {
             input.update(cx, |i, _| i.set_placeholder(t(key)));
         }
+        let installed_count = self.installed_names(cx).len();
         let skills = self.stores.skills.read(cx);
         let has_project = skills.project.is_some();
         let busy = skills.busy.clone();
         let has_manifest = skills.snapshot.manifest.is_some();
         let total = skills.doctor.as_ref().map(|d| d.description_tokens());
+        let idle = busy.is_none();
         let no_manifest = has_project && !has_manifest;
         let ready = has_project && has_manifest;
 
@@ -1742,7 +1697,7 @@ impl Render for SkillsPage {
                 .gap(px(2.0))
                 .child(self.tab_button(
                     "tab-installed",
-                    t("skills.tab.installed"),
+                    counted(t("skills.tab.installed"), installed_count).to_string(),
                     SkillsTab::Installed,
                     cx,
                 ))
@@ -1761,7 +1716,7 @@ impl Render for SkillsPage {
                 .child(self.tab_button("tab-new", t("skills.tab.new"), SkillsTab::New, cx))
         });
         let content = ready.then(|| match self.tab {
-            SkillsTab::Installed => self.installed_tab(window, cx),
+            SkillsTab::Installed => self.installed_tab(cx),
             SkillsTab::Discover => self.discover_tab(window, cx),
             SkillsTab::Sources => self.sources_tab(window, cx),
             SkillsTab::New => self.new_tab(cx),
@@ -1799,7 +1754,7 @@ impl Render for SkillsPage {
                                         .gap(px(10.0))
                                         .child(
                                             div()
-                                                .text_size(px(20.0))
+                                                .text_size(theme::TEXT_XL)
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .child(t("skills.title")),
                                         )
@@ -1810,7 +1765,7 @@ impl Render for SkillsPage {
                                                     .py(px(2.0))
                                                     .rounded(px(10.0))
                                                     .bg(theme::hover())
-                                                    .text_size(px(11.5))
+                                                    .text_size(theme::TEXT_XS)
                                                     .text_color(theme::text_muted())
                                                     .child(format!(
                                                         "{tokens} {}",
@@ -1827,31 +1782,23 @@ impl Render for SkillsPage {
                                         .when_some(busy, |s, label| {
                                             s.child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(theme::TEXT_SM)
                                                     .text_color(theme::accent())
                                                     .child(format!("{label}…")),
                                             )
                                         })
                                         .child(
-                                            div()
-                                                .id("skills-refresh")
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .size(px(26.0))
-                                                .rounded(px(6.0))
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(theme::hover()))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.stores
-                                                        .skills
-                                                        .update(cx, |s, cx| s.refresh(cx));
-                                                }))
-                                                .tooltip(tooltip(t("skills.refresh")))
-                                                .child(
-                                                    icon(Icon::Refresh, px(15.0))
-                                                        .text_color(theme::text()),
-                                                ),
+                                            icon_button(
+                                                "skills-refresh",
+                                                icon(Icon::Refresh, px(14.0))
+                                                    .text_color(theme::text()),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.stores
+                                                    .skills
+                                                    .update(cx, |s, cx| s.refresh(cx));
+                                            }))
+                                            .tooltip(tooltip(t("skills.refresh"))),
                                         ),
                                 ),
                         )
@@ -1867,13 +1814,13 @@ impl Render for SkillsPage {
                                     .max_w(px(520.0))
                                     .child(
                                         div()
-                                            .text_size(px(14.0))
+                                            .text_size(theme::TEXT_LG)
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .child(t("skills.setup_title")),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(theme::TEXT_SM)
                                             .text_color(theme::text_muted())
                                             .child(t("skills.no_manifest")),
                                     )
@@ -1882,12 +1829,18 @@ impl Render for SkillsPage {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .child(field(&self.init_repo_input))
-                                            .child(small_button(
-                                                "init-skills",
-                                                t("skills.initialize"),
-                                                cx.listener(|this, _, _, cx| this.submit_init(cx)),
-                                            )),
+                                            .child(input_field(&self.init_repo_input).flex_1())
+                                            .child(
+                                                small_button_enabled(
+                                                    "init-skills",
+                                                    t("skills.initialize"),
+                                                    idle,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.submit_init(cx)
+                                                    }),
+                                                )
+                                                .h(px(FIELD_H)),
+                                            ),
                                     ),
                             )
                         })

@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful,
+    App, Div, ElementId, InteractiveElement, KeyDownEvent, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
 
+use crate::ui::components::focus::Tabbable;
 use crate::ui::components::icon_button::icon_button;
 use crate::ui::components::popover::{ITEM_RADIUS, popover};
 use crate::ui::components::tooltip::tooltip;
@@ -13,6 +14,33 @@ use crate::ui::theme;
 
 const ROW_H: f32 = 28.0;
 const ICON_POPUP_W: f32 = 180.0;
+
+/// Keys on a focused trigger: arrows change the selection, Escape and Tab close the list.
+/// Enter and Space open it, as they click the trigger.
+fn keys(
+    count: usize,
+    selected: usize,
+    open: bool,
+    on_toggle: Rc<impl Fn(bool, &mut Window, &mut App) + 'static>,
+    on_select: Rc<impl Fn(usize, &mut Window, &mut App) + 'static>,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| match event.keystroke.key.as_str() {
+        "up" if selected > 0 => {
+            on_select(selected - 1, window, cx);
+            cx.stop_propagation();
+        }
+        "down" if selected + 1 < count => {
+            on_select(selected + 1, window, cx);
+            cx.stop_propagation();
+        }
+        "escape" if open => {
+            on_toggle(false, window, cx);
+            cx.stop_propagation();
+        }
+        "tab" if open => on_toggle(false, window, cx),
+        _ => {}
+    }
+}
 
 pub fn dropdown(
     id: impl Into<SharedString>,
@@ -28,6 +56,13 @@ pub fn dropdown(
     let current = labels.get(selected).cloned().unwrap_or_default();
 
     let toggle = on_toggle.clone();
+    let on_key = keys(
+        labels.len(),
+        selected,
+        open,
+        on_toggle.clone(),
+        on_select.clone(),
+    );
     let field = div()
         .id(ElementId::from(id.clone()))
         .flex()
@@ -38,12 +73,14 @@ pub fn dropdown(
         .px(px(10.0))
         .rounded(px(4.0))
         .border_1()
-        .border_color(theme::border_subtle())
+        .border_color(theme::border_control())
         .bg(theme::bg_app())
-        .text_size(px(13.0))
+        .text_size(theme::TEXT_MD)
         .text_color(theme::text())
         .cursor_pointer()
-        .hover(|s| s.border_color(theme::border_strong()))
+        .hover(|s| s.border_color(theme::text_muted()))
+        .tabbable()
+        .on_key_down(on_key)
         .on_click(move |_, window, cx| toggle(!open, window, cx))
         .child(div().flex_1().truncate().child(current))
         .child(icon(Icon::ChevronDown, px(12.0)).text_color(theme::text_muted()));
@@ -73,17 +110,26 @@ pub fn icon_dropdown(
     let id: SharedString = id.into();
     let on_toggle = Rc::new(on_toggle);
     let hint: SharedString = hint.into();
+    let on_select = Rc::new(on_select);
 
     let toggle = on_toggle.clone();
+    let on_key = keys(
+        labels.len(),
+        selected,
+        open,
+        on_toggle.clone(),
+        on_select.clone(),
+    );
     let trigger = icon_button(
         ElementId::from(id.clone()),
         icon(glyph, px(12.0)).text_color(theme::text_muted()),
     )
+    .on_key_down(on_key)
     .on_click(move |_, window, cx| toggle(!open, window, cx))
     .when(!open, |s| s.tooltip(tooltip(hint)));
 
     let popup = open.then(|| {
-        let list = popup_list(&id, labels, selected, on_toggle, Rc::new(on_select))
+        let list = popup_list(&id, labels, selected, on_toggle, on_select)
             .top(px(28.0))
             .right_0()
             .w(px(ICON_POPUP_W));
@@ -120,7 +166,7 @@ fn popup_list(
                 .px(px(8.0))
                 .flex_none()
                 .rounded(px(ITEM_RADIUS))
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .text_color(if i == selected {
                     theme::accent()
                 } else {

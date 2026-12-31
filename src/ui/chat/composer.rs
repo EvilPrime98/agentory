@@ -429,7 +429,7 @@ impl ChatView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .child(
                     div()
                         .text_color(theme::text_muted())
@@ -500,7 +500,7 @@ impl ChatView {
             .flex_wrap()
             .items_center()
             .gap(px(6.0))
-            .text_size(px(11.0))
+            .text_size(theme::TEXT_XS)
             .text_color(theme::text_secondary())
             .child(small_button(
                 "bar-mode",
@@ -562,7 +562,7 @@ impl ChatView {
                     div()
                         .px(px(8.0))
                         .py(px(5.0))
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::text_muted())
                         .child(t("chat.history.none")),
                 )
@@ -580,7 +580,7 @@ impl ChatView {
                             .px(px(8.0))
                             .py(px(5.0))
                             .rounded(px(4.0))
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.accept(i, cx);
@@ -656,7 +656,7 @@ impl ChatView {
                 .absolute()
                 .top(px(10.0))
                 .left(px(10.0))
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .text_color(theme::text_faint())
                 .child(if self.history_search {
                     t("chat.history.placeholder")
@@ -694,9 +694,12 @@ impl ChatView {
             .border_t_1()
             .border_color(theme::border_subtle())
             .children(self.queued_chips(cx))
-            .children(
-                note.map(|(text, color)| div().text_size(px(12.0)).text_color(color).child(text)),
-            )
+            .children(note.map(|(text, color)| {
+                div()
+                    .text_size(theme::TEXT_SM)
+                    .text_color(color)
+                    .child(text)
+            }))
             .child(
                 div()
                     .relative()
