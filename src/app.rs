@@ -65,7 +65,7 @@ actions!(
 /// Replaces every key binding with the ones the prefs ask for, so it also serves a live rebind.
 pub fn bind_keys(cx: &mut App, prefs: &Prefs) {
     cx.clear_key_bindings();
-    crate::ui::confirm::bind_keys(cx);
+    crate::ui::components::modal::bind_keys(cx);
     let combo = |key: &str| {
         let a = crate::shortcuts::action(key).expect("known shortcut");
         prefs.effective_shortcut(a)
@@ -800,6 +800,7 @@ impl Render for AppRoot {
             .id("app-root")
             .key_context("AppRoot")
             .track_focus(&self.focus)
+            .on_key_down(crate::ui::components::focus::on_tab)
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &OpenSkills, window, cx| {
@@ -859,7 +860,7 @@ impl Render for AppRoot {
             .flex_col()
             .size_full()
             .font_family(theme::FONT)
-            .text_size(px(14.0))
+            .text_size(theme::TEXT_MD)
             .text_color(theme::text())
             .bg(theme::bg_app())
             .child(header(

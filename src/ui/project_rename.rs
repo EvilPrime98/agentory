@@ -1,6 +1,6 @@
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable, Global, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Styled, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global, IntoElement,
+    ParentElement, Render, Styled, Subscription, Window, div,
 };
 
 use crate::i18n::t;
@@ -8,6 +8,7 @@ use crate::model::Project;
 use crate::state::Stores;
 use crate::ui::command_editor::field;
 use crate::ui::components::button::{ButtonVariant, button};
+use crate::ui::components::modal;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme;
 
@@ -20,6 +21,7 @@ struct Renaming {
 pub struct ProjectRename {
     renaming: Option<Renaming>,
     name: Entity<TextInput>,
+    focus: FocusHandle,
     _sub: Subscription,
 }
 
@@ -40,6 +42,7 @@ pub fn init(cx: &mut App) -> Entity<ProjectRename> {
         ProjectRename {
             renaming: None,
             name,
+            focus: cx.focus_handle(),
             _sub: sub,
         }
     });
@@ -95,70 +98,34 @@ impl Render for ProjectRename {
         }
         let path = r.path.clone();
 
-        div()
-            .id("project-rename-overlay")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(16.0))
-            .bg(theme::scrim())
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close(cx)),
+        let card = modal::card(420.0, t("project_rename.title"))
+            .child(
+                field(t("project_rename.name").into(), self.name.clone()).child(
+                    div()
+                        .text_size(theme::TEXT_SM)
+                        .text_color(theme::text_muted())
+                        .child(path),
+                ),
             )
             .child(
-                div()
-                    .id("project-rename")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .w(px(420.0))
-                    .max_w_full()
-                    .p(px(20.0))
-                    .bg(theme::bg_modal())
-                    .shadow(theme::shadow_modal())
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .rounded(px(14.0))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme::text())
-                            .child(t("project_rename.title")),
-                    )
-                    .child(
-                        field(t("project_rename.name").into(), self.name.clone()).child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme::text_muted())
-                                .child(path),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .mt(px(4.0))
-                            .child(button(
-                                "project-rename-cancel",
-                                t("common.cancel"),
-                                ButtonVariant::Secondary,
-                                cx.listener(|this, _, _, cx| this.close(cx)),
-                            ))
-                            .child(button(
-                                "project-rename-save",
-                                t("common.save"),
-                                ButtonVariant::Classic,
-                                cx.listener(|this, _, _, cx| this.save(cx)),
-                            )),
-                    ),
-            )
-            .into_any_element()
+                modal::actions_row()
+                    .child(button(
+                        "project-rename-cancel",
+                        t("common.cancel"),
+                        ButtonVariant::Secondary,
+                        cx.listener(|this, _, _, cx| this.close(cx)),
+                    ))
+                    .child(button(
+                        "project-rename-save",
+                        t("common.save"),
+                        ButtonVariant::Classic,
+                        cx.listener(|this, _, _, cx| this.save(cx)),
+                    )),
+            );
+        let host = cx.entity();
+        modal::modal(&self.focus, card, move |_, cx| {
+            host.update(cx, |this, cx| this.close(cx))
+        })
+        .into_any_element()
     }
 }

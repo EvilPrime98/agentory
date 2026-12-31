@@ -385,7 +385,7 @@ impl ChatView {
             .group_hover("message", |s| s.visible())
             .px(px(6.0))
             .rounded(px(4.0))
-            .text_size(px(11.0))
+            .text_size(theme::TEXT_XS)
             .text_color(theme::text_muted())
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover_soft()).text_color(theme::text()))
@@ -430,7 +430,7 @@ impl ChatView {
     fn entry_view(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let muted = |text: String| {
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(text)
         };
@@ -451,7 +451,7 @@ impl ChatView {
                             .rounded(px(10.0))
                             .bg(theme::accent_soft())
                             .cursor(CursorStyle::IBeam)
-                            .text_size(px(13.0))
+                            .text_size(theme::TEXT_MD)
                             .child(sink.text(text.clone(), Vec::new())),
                     )
                     .child(
@@ -490,7 +490,7 @@ impl ChatView {
                             .border_1()
                             .border_color(theme::border_subtle())
                             .font_family(theme::FONT)
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .child(line.trim().to_string()),
                     )
                     .into_any_element()
@@ -543,7 +543,7 @@ impl ChatView {
         };
         let muted = |text: String| {
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(text)
                 .into_any_element()
@@ -613,7 +613,7 @@ impl ChatView {
                     .justify_between()
                     .px(px(12.0))
                     .py(px(4.0))
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(t("chat.bar.terminal"))
                     .child(

@@ -83,7 +83,7 @@ pub fn header(
                 .child(
                     div()
                         .text_color(theme::text())
-                        .text_size(px(15.0))
+                        .text_size(theme::TEXT_LG)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Agentory"),
                 ),

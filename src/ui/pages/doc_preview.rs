@@ -57,7 +57,7 @@ impl Render for DocPreviewPage {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(20.0))
+                            .text_size(theme::TEXT_XL)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(self.rel.clone()),
                     )
@@ -70,7 +70,7 @@ impl Render for DocPreviewPage {
             .when_some(self.load_error.clone(), |s, e| {
                 s.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::error())
                         .child(t_args(
                             "doc_preview.read_failed",

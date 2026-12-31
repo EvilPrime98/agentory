@@ -126,14 +126,14 @@ impl Render for SkillEditorPage {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(20.0))
+                                    .text_size(theme::TEXT_XL)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(t("skill_editor.title")),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(theme::TEXT_MD)
                                     .text_color(theme::text_muted())
                                     .child(self.name.clone()),
                             )
@@ -141,7 +141,7 @@ impl Render for SkillEditorPage {
                                 s.child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(12.0))
+                                        .text_size(theme::TEXT_SM)
                                         .text_color(theme::warning())
                                         .child(t("skill_editor.unsaved")),
                                 )
@@ -178,14 +178,14 @@ impl Render for SkillEditorPage {
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(t("skill_editor.overwrite_warning")),
             )
             .when_some(self.load_error.clone(), |s, e| {
                 s.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::error())
                         .child(t_args(
                             "skill_editor.read_failed",

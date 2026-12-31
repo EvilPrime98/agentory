@@ -1,12 +1,17 @@
 pub mod button;
+pub mod card;
 pub mod checkbox;
 pub mod context_menu;
 pub mod dropdown;
+pub mod field;
+pub mod focus;
 pub mod fold;
 pub mod highlight;
 pub mod icon_button;
 pub mod markdown;
+pub mod modal;
 pub mod model_picker;
+pub mod note;
 pub mod popover;
 pub mod preview;
 pub mod scrollbar;

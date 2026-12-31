@@ -100,14 +100,14 @@ fn mono_block(lines: Vec<(String, gpui::Rgba)>) -> AnyElement {
         .rounded(px(6.0))
         .bg(theme::bg_app())
         .font_family(theme::FONT)
-        .text_size(px(11.5))
+        .text_size(theme::TEXT_XS)
         .children(lines.into_iter().map(|(l, c)| div().text_color(c).child(l)))
         .into_any_element()
 }
 
 fn heading(text: String) -> gpui::Div {
     div()
-        .text_size(px(13.0))
+        .text_size(theme::TEXT_MD)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -225,7 +225,7 @@ impl ReviewPage {
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(color)
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(color)
                 .child(format!("{mark} {}", stage_label(stage)))
         });
@@ -271,17 +271,21 @@ impl ReviewPage {
             .bg(theme::accent_soft())
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme::TEXT_LG)
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(theme::warning())
                     .child(format!("⚠ {}", t("review.flags.title"))),
             )
-            .child(div().text_size(px(12.5)).child(t("review.flags.body")))
+            .child(
+                div()
+                    .text_size(theme::TEXT_SM)
+                    .child(t("review.flags.body")),
+            )
             .children(flags.iter().map(|f| {
                 div()
                     .flex()
                     .gap(px(8.0))
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .child(
                         div()
                             .w(px(190.0))
@@ -309,7 +313,7 @@ impl ReviewPage {
                 div()
                     .flex()
                     .gap(px(10.0))
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .child(
                         div()
                             .flex_1()
@@ -513,20 +517,25 @@ impl Render for ReviewPage {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(px(20.0))
+                                        .text_size(theme::TEXT_XL)
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child(t("review.title")),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(theme::TEXT_SM)
                                         .text_color(theme::text_muted())
                                         .child(self.name.clone()),
                                 ),
                         )
                         .child(pill)
                         .when_some(status, |s, (text, color)| {
-                            s.child(div().text_size(px(12.5)).text_color(color).child(text))
+                            s.child(
+                                div()
+                                    .text_size(theme::TEXT_SM)
+                                    .text_color(color)
+                                    .child(text),
+                            )
                         })
                         .child(buttons)
                         .when(self.show_log && has_log, |s| s.child(mono_block(log_lines)))

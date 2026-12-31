@@ -31,9 +31,6 @@ const INSET: f32 = 12.0;
 const MIC: (f32, f32, bool) = (60.0, 88.0, true);
 const CLOSED_MIC: (f32, f32, bool) = (52.0, 66.0, false);
 const MAX_NOTICES: usize = 3;
-const TEXT_SM: f32 = 12.0;
-const TEXT_MD: f32 = 13.0;
-const TEXT_LG: f32 = 15.0;
 const ENTER: Duration = Duration::from_millis(180);
 const RIPPLE: Duration = Duration::from_millis(1600);
 const TURN: Duration = Duration::from_millis(900);
@@ -189,7 +186,7 @@ fn empty_state() -> AnyElement {
         .px(px(32.0))
         .py(px(12.0))
         .text_center()
-        .text_size(px(TEXT_MD))
+        .text_size(theme::TEXT_MD)
         .line_height(relative(1.6))
         .text_color(theme::text_muted())
         .child(t("orchestrator.empty"))
@@ -202,13 +199,13 @@ fn entry_row(entry: &Entry) -> Div {
         .flex_none()
         .gap(px(8.0))
         .min_w_0()
-        .text_size(px(TEXT_SM))
+        .text_size(theme::TEXT_SM)
         .line_height(relative(1.5));
     let text = div().flex_1().min_w_0().child(entry.text.clone());
     match entry.kind {
         // What the user said is what they must check against what was heard.
         EntryKind::Heard => row
-            .text_size(px(TEXT_MD))
+            .text_size(theme::TEXT_MD)
             .text_color(theme::text_secondary())
             .child(text),
         EntryKind::Action => row
@@ -224,7 +221,7 @@ fn entry_row(entry: &Entry) -> Div {
             .child(text),
         EntryKind::Reply => row
             .py(px(4.0))
-            .text_size(px(TEXT_LG))
+            .text_size(theme::TEXT_LG)
             .line_height(relative(1.45))
             .text_color(theme::text())
             .child(text),
@@ -332,7 +329,7 @@ impl OrchestratorPanel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(TEXT_SM))
+                    .text_size(theme::TEXT_SM)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_muted())
                     .child(t("orchestrator.title")),
@@ -456,7 +453,7 @@ impl OrchestratorPanel {
             ))
             .child(
                 div()
-                    .text_size(px(TEXT_MD))
+                    .text_size(theme::TEXT_MD)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if matches!(phase, Phase::Listening | Phase::Speaking) {
                         theme::accent()
@@ -467,7 +464,7 @@ impl OrchestratorPanel {
             )
             .children((!hotkey.is_empty()).then(|| {
                 div()
-                    .text_size(px(TEXT_SM))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_faint())
                     .child(hotkey)
             }))
@@ -507,7 +504,7 @@ impl OrchestratorPanel {
                         .rounded(px(8.0))
                         .border_1()
                         .border_color(theme::border_subtle())
-                        .text_size(px(TEXT_SM))
+                        .text_size(theme::TEXT_SM)
                         .line_height(relative(1.5))
                         .text_color(theme::text_secondary())
                         .cursor_pointer()
@@ -543,7 +540,7 @@ impl OrchestratorPanel {
                     .flex_none()
                     .mx(px(8.0))
                     .px(px(8.0))
-                    .text_size(px(TEXT_SM))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(t_args(
                         "orchestrator.more_notices",
@@ -572,7 +569,7 @@ impl OrchestratorPanel {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(TEXT_LG))
+                        .text_size(theme::TEXT_LG)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(pending.title.clone()),
                 )
@@ -582,7 +579,7 @@ impl OrchestratorPanel {
                         .min_h_0()
                         .max_h(px(180.0))
                         .overflow_y_scroll()
-                        .text_size(px(TEXT_SM))
+                        .text_size(theme::TEXT_SM)
                         .line_height(relative(1.5))
                         .text_color(theme::text_secondary())
                         .child(pending.detail.clone()),
@@ -608,7 +605,7 @@ impl OrchestratorPanel {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(TEXT_SM))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::text_muted())
                         .child(t("orchestrator.say")),
                 )
@@ -678,7 +675,7 @@ impl OrchestratorPanel {
                 .px(px(4.0))
                 .rounded_full()
                 .bg(theme::warning())
-                .text_size(px(TEXT_SM))
+                .text_size(theme::TEXT_SM)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::bg_app())
                 .child(waiting.to_string())

@@ -75,7 +75,7 @@ fn skill_chip(name: String) -> gpui::Div {
         .border_1()
         .border_color(theme::border_strong())
         .bg(theme::bg_modal())
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .text_color(theme::text())
         .child(name)
 }
@@ -363,7 +363,7 @@ impl OfficePage {
                 .px(px(6.0))
                 .h(px(ROW_H))
                 .rounded(px(4.0))
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text())
                 .opacity(self.row_opacity(&format!("pr-{}", pr.number), now))
                 .cursor_pointer()
@@ -666,7 +666,7 @@ impl OfficePage {
                 .px(px(6.0))
                 .h(px(ROW_H))
                 .rounded(px(4.0))
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(color)
                 .opacity(self.row_opacity(&format!("task-{}", task.id), now))
                 .when(review, |d| {
@@ -971,7 +971,7 @@ impl OfficePage {
                 .pt(px(8.0))
                 .pb(px(2.0))
                 .px(px(6.0))
-                .text_size(px(11.0))
+                .text_size(theme::TEXT_XS)
                 .text_color(theme::text_muted())
                 .child(t(key))
         };
@@ -979,7 +979,7 @@ impl OfficePage {
             div()
                 .px(px(6.0))
                 .py(px(2.0))
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_faint())
                 .child(t(key))
         };
@@ -992,7 +992,7 @@ impl OfficePage {
                 .px(px(6.0))
                 .py(px(4.0))
                 .rounded(px(4.0))
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text())
                 .cursor_pointer()
                 .hover(|d| d.bg(theme::hover_soft()))
@@ -1059,7 +1059,7 @@ impl OfficePage {
         Self::foreman_shell()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme::TEXT_MD)
                     .text_color(theme::text())
                     .child(t("office.foreman.title")),
             )
@@ -1081,7 +1081,7 @@ impl OfficePage {
                 let id = task.id.clone();
                 let after = (!task.depends_on.is_empty()).then(|| {
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme::TEXT_XS)
                         .text_color(theme::text_muted())
                         .child(t_args(
                             "office.foreman.after",
@@ -1090,7 +1090,7 @@ impl OfficePage {
                 });
                 let criteria = (!task.acceptance.is_empty()).then(|| {
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme::TEXT_XS)
                         .text_color(theme::text_faint())
                         .child(task.acceptance.clone())
                 });
@@ -1103,7 +1103,7 @@ impl OfficePage {
                     .rounded(px(4.0))
                     .border_1()
                     .border_color(theme::border_subtle())
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text())
                     .child(
                         div()
@@ -1149,7 +1149,7 @@ impl OfficePage {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(t("office.foreman.workers")),
             )
@@ -1164,7 +1164,7 @@ impl OfficePage {
                     .w(px(20.0))
                     .flex()
                     .justify_center()
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .text_color(theme::text())
                     .child(count.to_string()),
             )
@@ -1201,7 +1201,7 @@ impl OfficePage {
         Self::foreman_shell()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme::TEXT_MD)
                     .text_color(theme::text())
                     .child(t("office.foreman.plan")),
             )
@@ -1217,13 +1217,13 @@ impl OfficePage {
         };
         let label = |key: &str| {
             div()
-                .text_size(px(11.0))
+                .text_size(theme::TEXT_XS)
                 .text_color(theme::text_muted())
                 .child(t(key))
         };
         let text = |s: String| {
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_secondary())
                 .child(s)
         };
@@ -1248,7 +1248,7 @@ impl OfficePage {
                         theme::text_secondary()
                     };
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme::TEXT_XS)
                         .text_color(color)
                         .child(if l.is_empty() {
                             " ".to_string()
@@ -1287,7 +1287,7 @@ impl OfficePage {
         Self::foreman_shell()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme::TEXT_MD)
                     .text_color(theme::text())
                     .child(format!("{}  {}", task.id, task.title)),
             )
@@ -1338,7 +1338,7 @@ impl OfficePage {
             .pb(px(10.0))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_faint())
                     .child(t("office.skills_hint")),
             )
@@ -1425,7 +1425,7 @@ impl OfficePage {
                     .h(px(32.0))
                     .border_t_1()
                     .border_color(theme::border_subtle())
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .cursor_pointer()
                     .hover(|d| d.bg(theme::hover_soft()))
@@ -1440,7 +1440,7 @@ impl OfficePage {
                 BOARD if total == 0 => div()
                     .px(px(14.0))
                     .pb(px(8.0))
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_faint())
                     .child(t("office.board_empty"))
                     .into_any_element(),
@@ -1642,13 +1642,13 @@ impl OfficePage {
                                 .rounded(px(4.0))
                                 .border_1()
                                 .border_color(theme::accent())
-                                .text_size(px(11.0))
+                                .text_size(theme::TEXT_XS)
                                 .text_color(theme::accent())
                                 .child(t("office.foreman.title")),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme::TEXT_XS)
                                 .text_color(theme::text_muted())
                                 .truncate()
                                 .child(badge),
@@ -1713,7 +1713,7 @@ impl OfficePage {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(13.0))
+                                            .text_size(theme::TEXT_MD)
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(theme::text())
                                             .truncate()
@@ -1722,7 +1722,7 @@ impl OfficePage {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(theme::TEXT_XS)
                                     .text_color(theme::text_muted())
                                     .truncate()
                                     .child(tool),
@@ -1772,7 +1772,7 @@ impl OfficePage {
             .when(lines.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::text_faint())
                         .child(t("office.activity_empty")),
                 )
@@ -1788,13 +1788,13 @@ impl OfficePage {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_faint())
                             .child(tag),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text_secondary())
                             .max_h(px(54.0))
                             .overflow_hidden()
@@ -1872,7 +1872,7 @@ impl OfficePage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(14.0))
+                            .text_size(theme::TEXT_MD)
                             .text_color(theme::text())
                             .truncate()
                             .child(seat.name.clone()),
@@ -1880,7 +1880,7 @@ impl OfficePage {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(11.5))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .child(status_label(seat.status)),
                     ),
@@ -1893,7 +1893,7 @@ impl OfficePage {
                         .rounded(px(4.0))
                         .border_1()
                         .border_color(theme::warning())
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::warning())
                         .child(t("office.needs_input_hint")),
                 )
@@ -1985,7 +1985,7 @@ impl Render for OfficePage {
                             .when(seats.is_empty(), |d| {
                                 d.child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(theme::TEXT_MD)
                                         .text_color(theme::text_muted())
                                         .child(t("office.empty")),
                                 )

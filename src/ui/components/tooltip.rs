@@ -25,7 +25,7 @@ impl Render for Tooltip {
                     .bg(theme::bg_menu())
                     .shadow(theme::shadow_float())
                     .font_family(theme::FONT)
-                    .text_size(px(11.5))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text())
                     .child(self.0.clone()),
             )

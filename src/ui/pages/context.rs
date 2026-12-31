@@ -15,6 +15,7 @@ use crate::route::{GoBack, Navigate, Route};
 use crate::runtime;
 use crate::state::Stores;
 use crate::ui::components::button::small_button;
+use crate::ui::components::field::input_field;
 use crate::ui::components::fold::{Fold, ease_out_cubic, fold_chevron, rerender_after};
 use crate::ui::components::smooth_scroll::SmoothScroll;
 use crate::ui::components::spinner::spinner_line;
@@ -74,7 +75,7 @@ fn short_title(title: &str) -> String {
 
 fn muted(text: String) -> gpui::Div {
     div()
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .text_color(theme::text_muted())
         .child(text)
 }
@@ -289,7 +290,7 @@ impl ContextPage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(t(group.label_key())),
                     )
@@ -364,7 +365,7 @@ impl ContextPage {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(if active {
                         theme::accent()
                     } else {
@@ -425,7 +426,7 @@ impl ContextPage {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(theme::TEXT_MD)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(title_of(&item.title)),
                             )
@@ -464,7 +465,7 @@ impl ContextPage {
                                 .flex()
                                 .flex_col()
                                 .p(px(12.0))
-                                .text_size(px(12.0))
+                                .text_size(theme::TEXT_SM)
                                 .child(text),
                             window,
                         ),
@@ -545,7 +546,7 @@ impl Render for ContextPage {
                             .gap(px(10.0))
                             .child(
                                 div()
-                                    .text_size(px(20.0))
+                                    .text_size(theme::TEXT_XL)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(t("context.title")),
                             )
@@ -577,19 +578,7 @@ impl Render for ContextPage {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(26.0))
-                            .px(px(8.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(theme::border_subtle())
-                            .bg(theme::bg_app())
-                            .child(self.search.clone()),
-                    )
+                    .child(input_field(&self.search).flex_1())
                     .when(self.pattern.is_some(), |s| {
                         s.child(muted(t_n("context.matches", matches)))
                     }),
@@ -597,7 +586,7 @@ impl Render for ContextPage {
             .when_some(notice, |s, notice| {
                 s.child(if loading {
                     spinner_line("context-spinner", notice)
-                        .text_size(px(11.0))
+                        .text_size(theme::TEXT_XS)
                         .text_color(theme::text_muted())
                 } else {
                     muted(notice)

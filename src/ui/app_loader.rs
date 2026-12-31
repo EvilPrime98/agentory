@@ -55,7 +55,7 @@ pub fn app_loader(message: impl Into<SharedString>) -> impl IntoElement {
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .text_color(theme::text_faint())
                 .child(message.into()),
         )

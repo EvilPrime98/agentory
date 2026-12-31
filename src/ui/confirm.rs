@@ -3,15 +3,15 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, actions, div, px,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px,
 };
 
 use crate::i18n::t;
 use crate::ui::components::button::{ButtonVariant, button};
+use crate::ui::components::focus::Tabbable;
+use crate::ui::components::modal;
 use crate::ui::theme;
-
-actions!(confirm, [Dismiss]);
 
 pub struct ConfirmOptions {
     pub title: SharedString,
@@ -72,16 +72,8 @@ pub struct ConfirmHost {
 struct ConfirmGlobal(Entity<ConfirmHost>);
 impl Global for ConfirmGlobal {}
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([gpui::KeyBinding::new(
-        "escape",
-        Dismiss,
-        Some("ConfirmModal"),
-    )]);
-}
-
 pub fn init(cx: &mut App) -> Entity<ConfirmHost> {
-    bind_keys(cx);
+    modal::bind_keys(cx);
     let host = cx.new(|cx| ConfirmHost {
         pending: None,
         focus: cx.focus_handle(),
@@ -137,7 +129,8 @@ impl Render for ConfirmHost {
         let Some(p) = &self.pending else {
             return div().into_any_element();
         };
-        if !self.focus.is_focused(window) {
+        // Not `is_focused`: Tab moves to the buttons inside.
+        if !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
         let dont_ask = p.dont_ask;
@@ -152,11 +145,15 @@ impl Render for ConfirmHost {
             }
             div()
                 .id("confirm-dont-ask")
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .rounded(px(4.0))
+                .tabbable()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .cursor_pointer()
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .text_color(theme::text_muted())
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(p) = &mut this.pending {
@@ -168,78 +165,38 @@ impl Render for ConfirmHost {
                 .child(p.options.checkbox_label.clone())
         });
 
-        div()
-            .id("confirm-overlay")
-            .key_context("ConfirmModal")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.resolve(None, cx)))
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(16.0))
-            .bg(theme::scrim())
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.resolve(None, cx)),
-            )
+        let card = modal::card(360.0, p.options.title.clone())
             .child(
                 div()
-                    .id("confirm-modal")
-                    // Clicks inside must not reach the dismissing backdrop.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .w(px(360.0))
-                    .max_w_full()
-                    .p(px(20.0))
-                    .bg(theme::bg_modal())
-                    .shadow(theme::shadow_modal())
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .rounded(px(14.0))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme::text())
-                            .child(p.options.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("confirm-message")
-                            .min_w_0()
-                            .max_h(px(320.0))
-                            .overflow_y_scroll()
-                            .text_size(px(13.0))
-                            .line_height(px(19.5))
-                            .text_color(theme::text_secondary())
-                            .child(p.options.message.clone()),
-                    )
-                    .children(checkbox)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .mt(px(4.0))
-                            .child(button(
-                                "confirm-cancel",
-                                p.options.cancel_label.clone(),
-                                ButtonVariant::Secondary,
-                                cx.listener(|this, _, _, cx| this.resolve(Some(false), cx)),
-                            ))
-                            .child(button(
-                                "confirm-ok",
-                                p.options.confirm_label.clone(),
-                                ButtonVariant::Classic,
-                                cx.listener(|this, _, _, cx| this.resolve(Some(true), cx)),
-                            )),
-                    ),
+                    .id("confirm-message")
+                    .min_w_0()
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .text_size(theme::TEXT_MD)
+                    .line_height(px(19.5))
+                    .text_color(theme::text_secondary())
+                    .child(p.options.message.clone()),
             )
-            .into_any_element()
+            .children(checkbox)
+            .child(
+                modal::actions_row()
+                    .child(button(
+                        "confirm-cancel",
+                        p.options.cancel_label.clone(),
+                        ButtonVariant::Secondary,
+                        cx.listener(|this, _, _, cx| this.resolve(Some(false), cx)),
+                    ))
+                    .child(button(
+                        "confirm-ok",
+                        p.options.confirm_label.clone(),
+                        ButtonVariant::Classic,
+                        cx.listener(|this, _, _, cx| this.resolve(Some(true), cx)),
+                    )),
+            );
+        let host = cx.entity();
+        modal::modal(&self.focus, card, move |_, cx| {
+            host.update(cx, |this, cx| this.resolve(None, cx))
+        })
+        .into_any_element()
     }
 }

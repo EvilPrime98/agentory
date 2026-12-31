@@ -50,7 +50,7 @@ fn icon_button(
 
 fn heading(label: String) -> gpui::Div {
     div()
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(theme::text_muted())
         .child(label)
@@ -137,11 +137,11 @@ impl Inbox {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_size(px(12.5)).child(title))
+                            .child(div().truncate().text_size(theme::TEXT_SM).child(title))
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(theme::TEXT_XS)
                                     .text_color(theme::text_muted())
                                     .child(detail),
                             ),
@@ -185,13 +185,13 @@ impl Inbox {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(theme::TEXT_SM)
                             .child(idea.text.clone()),
                     )
                     .children(project.map(|name| {
                         div()
                             .truncate()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .child(name)
                     })),

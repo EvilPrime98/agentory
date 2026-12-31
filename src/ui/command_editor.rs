@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, Focusable, Global, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, Global, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 
 use crate::i18n::t;
@@ -12,6 +12,8 @@ use crate::state::Stores;
 use crate::state::prefs::BARE_EFFORTS;
 use crate::ui::components::button::{ButtonVariant, button};
 use crate::ui::components::dropdown::dropdown;
+use crate::ui::components::field::input_field;
+use crate::ui::components::modal;
 use crate::ui::components::model_picker::model_name;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::pages::settings::capitalize;
@@ -43,6 +45,7 @@ pub struct CommandEditor {
     name: Entity<TextInput>,
     command: Entity<TextInput>,
     focus_command: bool,
+    focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -76,6 +79,7 @@ pub fn init(cx: &mut App) -> Entity<CommandEditor> {
             name,
             command,
             focus_command: false,
+            focus: cx.focus_handle(),
             _subs: subs,
         }
     });
@@ -182,7 +186,7 @@ impl CommandEditor {
             .gap(px(6.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_muted())
                     .child(label),
             )
@@ -214,21 +218,11 @@ pub(super) fn field(label: SharedString, input: Entity<TextInput>) -> gpui::Div 
         .gap(px(6.0))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(theme::TEXT_SM)
                 .text_color(theme::text_muted())
                 .child(label),
         )
-        .child(
-            div()
-                .flex()
-                .h(px(32.0))
-                .px(px(8.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(theme::border_subtle())
-                .bg(theme::bg_app())
-                .child(input),
-        )
+        .child(input_field(&input))
 }
 
 impl Render for CommandEditor {
@@ -302,75 +296,39 @@ impl Render for CommandEditor {
                 .child(effort.flex_1())
         });
 
-        div()
-            .id("command-editor-overlay")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(16.0))
-            .bg(theme::scrim())
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close(cx)),
-            )
+        let card = modal::card(420.0, title)
+            .child(field(t("commands.name").into(), self.name.clone()))
             .child(
-                div()
-                    .id("command-editor")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .w(px(420.0))
-                    .max_w_full()
-                    .p(px(20.0))
-                    .bg(theme::bg_modal())
-                    .shadow(theme::shadow_modal())
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .rounded(px(14.0))
-                    .child(
+                field(t("commands.command").into(), self.command.clone()).children(
+                    runs_in_agent.then(|| {
                         div()
-                            .text_size(px(15.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme::text())
-                            .child(title),
-                    )
-                    .child(field(t("commands.name").into(), self.name.clone()))
-                    .child(
-                        field(t("commands.command").into(), self.command.clone()).children(
-                            runs_in_agent.then(|| {
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme::text_muted())
-                                    .child(t("commands.runs_in_agent"))
-                            }),
-                        ),
-                    )
-                    .child(shell)
-                    .children(flags)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .mt(px(4.0))
-                            .child(button(
-                                "command-editor-cancel",
-                                t("common.cancel"),
-                                ButtonVariant::Secondary,
-                                cx.listener(|this, _, _, cx| this.close(cx)),
-                            ))
-                            .child(button(
-                                "command-editor-save",
-                                t("common.save"),
-                                ButtonVariant::Classic,
-                                cx.listener(|this, _, _, cx| this.save(cx)),
-                            )),
-                    ),
+                            .text_size(theme::TEXT_SM)
+                            .text_color(theme::text_muted())
+                            .child(t("commands.runs_in_agent"))
+                    }),
+                ),
             )
-            .into_any_element()
+            .child(shell)
+            .children(flags)
+            .child(
+                modal::actions_row()
+                    .child(button(
+                        "command-editor-cancel",
+                        t("common.cancel"),
+                        ButtonVariant::Secondary,
+                        cx.listener(|this, _, _, cx| this.close(cx)),
+                    ))
+                    .child(button(
+                        "command-editor-save",
+                        t("common.save"),
+                        ButtonVariant::Classic,
+                        cx.listener(|this, _, _, cx| this.save(cx)),
+                    )),
+            );
+        let host = cx.entity();
+        modal::modal(&self.focus, card, move |_, cx| {
+            host.update(cx, |this, cx| this.close(cx))
+        })
+        .into_any_element()
     }
 }

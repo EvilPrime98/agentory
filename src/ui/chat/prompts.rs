@@ -12,6 +12,7 @@ use crate::ui::chat::ChatView;
 use crate::ui::chat::timeline::ASK;
 use crate::ui::chat::tools::{code_box, diff_view};
 use crate::ui::components::button::{ButtonVariant, button};
+use crate::ui::components::field::{Field, field_box};
 use crate::ui::components::markdown::markdown;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme;
@@ -185,21 +186,17 @@ fn card(title: String) -> Div {
         .border_color(theme::warning())
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(theme::TEXT_MD)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
 }
 
-fn field(input: &Entity<TextInput>) -> Div {
-    div()
+fn field(input: &Entity<TextInput>) -> Field<TextInput> {
+    field_box(input)
         .px(px(8.0))
         .py(px(4.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(theme::border_strong())
-        .text_size(px(12.0))
-        .child(input.clone())
+        .text_size(theme::TEXT_SM)
 }
 
 impl ChatView {
@@ -390,7 +387,7 @@ impl ChatView {
                 card(t_args("chat.approval.tool", &[("tool", &tool)]))
                     .children(what.map(|w| {
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text_secondary())
                             .child(w)
                     }))
@@ -432,7 +429,7 @@ impl ChatView {
                     .when(!always.is_empty(), |c| {
                         c.child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme::TEXT_XS)
                                 .text_color(theme::text_muted())
                                 .child(t_args("chat.approval.always_adds", &[("rules", &always)])),
                         )
@@ -452,7 +449,7 @@ impl ChatView {
             let multi = q["multiSelect"] == true;
             body = body.child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .child(q["question"].as_str().unwrap_or_default().to_string()),
             );
             for (oi, option) in q["options"].as_array().into_iter().flatten().enumerate() {
@@ -502,7 +499,7 @@ impl ChatView {
         for q in questions(input) {
             body = body.child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .child(q["question"].as_str().unwrap_or_default().to_string()),
             );
             body = body.children(
@@ -528,7 +525,7 @@ impl ChatView {
                 .when(!detail.is_empty(), |c| {
                     c.child(code_box(detail, theme::text_secondary()))
                 })
-                .child(div().text_size(px(13.0)).child(question.clone()))
+                .child(div().text_size(theme::TEXT_MD).child(question.clone()))
                 .child(
                     div()
                         .flex()
@@ -569,7 +566,7 @@ fn option_row(option: &Value) -> Div {
         .rounded(px(6.0))
         .border_1()
         .border_color(theme::border_subtle())
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .child(div().font_weight(FontWeight::SEMIBOLD).child(text("label")))
         .child(
             div()

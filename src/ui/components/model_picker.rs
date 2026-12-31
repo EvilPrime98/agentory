@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::model::MODEL_CHOICES;
 use crate::ui::components::context_menu::{MenuItem, context_menu};
+use crate::ui::components::focus::Tabbable;
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme;
@@ -44,9 +45,12 @@ pub fn model_button(
         .h(px(24.0))
         .px(px(6.0))
         .rounded(px(4.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .tabbable()
         .cursor_pointer()
         .hover(|s| s.bg(theme::hover()))
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .text_color(if current.is_some() {
             theme::text()
         } else {
