@@ -3,7 +3,6 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
 
-use super::skills::{card, icon_button, muted_note, row_base};
 use crate::backend::account::{self, Account, Profile, State};
 use crate::i18n::{t, t_args, t_n};
 use crate::model::GitAuthor;
@@ -12,6 +11,9 @@ use crate::runtime;
 use crate::state::{Stores, sessions};
 use crate::ui::command_editor::field;
 use crate::ui::components::button::{ButtonVariant, button};
+use crate::ui::components::card::{card, row_base};
+use crate::ui::components::icon_button::glyph_button;
+use crate::ui::components::note::muted_note;
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::icons::{Icon, icon};
@@ -49,13 +51,19 @@ fn warning(text: String) -> AnyElement {
                 .mt(px(2.0))
                 .text_color(theme::warning()),
         )
-        .child(div().flex_1().min_w_0().text_size(px(12.5)).child(text))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(theme::TEXT_SM)
+                .child(text),
+        )
         .into_any_element()
 }
 
 fn tag(text: String, color: gpui::Rgba) -> AnyElement {
     div()
-        .text_size(px(11.0))
+        .text_size(theme::TEXT_XS)
         .text_color(color)
         .child(text)
         .into_any_element()
@@ -223,7 +231,7 @@ impl AccountsPage {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(theme::TEXT_MD)
                     .child(label),
             )
             .children(tags)
@@ -232,7 +240,7 @@ impl AccountsPage {
 
     fn accounts_card(&self, saved: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
-        let refresh = icon_button("accounts-refresh", Icon::Refresh, move |_, _, cx| {
+        let refresh = glyph_button("accounts-refresh", Icon::Refresh, move |_, _, cx| {
             this.update(cx, |this, cx| this.refresh(cx))
         })
         .into_any_element();
@@ -302,7 +310,12 @@ impl AccountsPage {
             field(t("accounts.author.name").into(), self.name.clone()).into_any_element(),
             field(t("accounts.author.email").into(), self.email.clone()).into_any_element(),
         ];
-        body.extend(applies.map(|text| div().text_size(px(12.5)).child(text).into_any_element()));
+        body.extend(applies.map(|text| {
+            div()
+                .text_size(theme::TEXT_SM)
+                .child(text)
+                .into_any_element()
+        }));
         body.push(muted_note(t("accounts.author.hint").into()).into_any_element());
         body.push(
             div()
@@ -331,7 +344,7 @@ impl AccountsPage {
         let saved = profile.login.as_deref();
         let mut body = vec![
             div()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .child(match saved {
                     Some(login) => t_args("accounts.using", &[("login", login)]),
                     None => t("accounts.using_global"),
@@ -401,7 +414,7 @@ impl Render for AccountsPage {
                         .gap(px(12.0))
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(theme::TEXT_XL)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(t("accounts.title")),
                         )

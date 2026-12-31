@@ -14,11 +14,9 @@ use gpui::{
 };
 
 use crate::ui::components::scrollbar::Scrollbar;
-use crate::ui::theme;
 
 /// Fraction of the remaining distance covered each frame.
 const DECAY: f32 = 0.18;
-const FRAME_PAD: f32 = 12.0;
 /// Distance (px) under which the animation snaps to its target.
 const SETTLE: f32 = 0.5;
 
@@ -86,26 +84,9 @@ impl SmoothScroll {
             .children(self.bar.bar())
     }
 
-    pub fn framed<E>(&self, el: E, window: &mut gpui::Window) -> gpui::Div
-    where
-        E: StatefulInteractiveElement + Styled + IntoElement,
-    {
-        let list = self.attach(el.pr(px(10.0)), window);
-        let thumb = self
-            .bar
-            .bar()
-            .map(|b| b.top(px(FRAME_PAD)).bottom(px(FRAME_PAD)).right(px(4.0)));
-        div()
-            .relative()
-            .p(px(FRAME_PAD))
-            .rounded(px(10.0))
-            .bg(theme::bg_panel())
-            .shadow(theme::shadow_raised())
-            .border_1()
-            .border_color(theme::border_subtle())
-            .overflow_hidden()
-            .child(list)
-            .children(thumb)
+    /// The thumb to lay over an `attach`ed list, once it overflows.
+    pub fn thumb(&self) -> Option<gpui::Stateful<gpui::Div>> {
+        self.bar.bar()
     }
 
     pub fn viewport(&self) -> Bounds<Pixels> {

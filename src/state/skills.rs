@@ -21,10 +21,13 @@ pub struct SkillsStore {
     pub doctor: Option<DoctorReport>,
     /// Skills in the repo pool (`spm available`), installed ones included.
     pub available: Vec<AvailableSkill>,
+    pub available_loading: bool,
     /// Why the last `spm available` failed.
     pub available_error: Option<SharedString>,
     /// Market search results.
     pub hits: Vec<Hit>,
+    /// A market search has answered, so an empty `hits` means nothing matched.
+    pub searched: bool,
     /// Why the last market search failed.
     pub search_error: Option<SharedString>,
     /// A market search is in flight.
@@ -50,8 +53,10 @@ impl SkillsStore {
         self.doctor = None;
         self.outdated.clear();
         self.available.clear();
+        self.available_loading = false;
         self.available_error = None;
         self.hits.clear();
+        self.searched = false;
         self.search_error = None;
         self.searching = false;
         self.revision += 1;
@@ -101,12 +106,15 @@ impl SkillsStore {
             return;
         }
         let generation = self.generation;
+        self.available_loading = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = runtime::run(async move { spm::list_available(&dir).await }).await;
             this.update(cx, |s, cx| {
                 if s.generation != generation {
                     return;
                 }
+                s.available_loading = false;
                 match result {
                     Ok(list) => {
                         s.available = list;
@@ -300,17 +308,14 @@ impl SkillsStore {
                 s.searching = false;
                 if s.generation == generation {
                     match result {
-                        Ok(hits) => {
-                            s.search_error =
-                                hits.is_empty().then(|| t("skills.market.no_hits").into());
-                            s.hits = hits;
-                        }
+                        Ok(hits) => s.hits = hits,
                         Err(e) => {
                             s.hits.clear();
                             s.search_error =
                                 Some(e.lines().next().unwrap_or_default().to_string().into());
                         }
                     }
+                    s.searched = true;
                     s.revision += 1;
                 }
                 cx.notify();

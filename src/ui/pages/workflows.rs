@@ -6,7 +6,6 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::skills::{card, icon_button, muted_note, row_base};
 use crate::backend::workflow::{self, Run, Step, StepStatus, Workflow};
 use crate::i18n::{t, t_args};
 use crate::model::new_id;
@@ -14,6 +13,10 @@ use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::sessions;
 use crate::ui::components::button::{ButtonVariant, button, small_button};
+use crate::ui::components::card::{card, row_base};
+use crate::ui::components::field::input_field;
+use crate::ui::components::icon_button::glyph_button;
+use crate::ui::components::note::muted_note;
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::text_area::TextArea;
 use crate::ui::components::text_input::TextInput;
@@ -70,17 +73,7 @@ fn format_time(secs: u64) -> String {
 }
 
 fn field(input: &Entity<TextInput>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(theme::border_subtle())
-        .bg(theme::bg_app())
-        .child(input.clone())
+    input_field(input).flex_1()
 }
 
 fn status_label(status: StepStatus) -> (String, gpui::Rgba) {
@@ -377,7 +370,7 @@ impl WorkflowsPage {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(theme::TEXT_MD)
                                     .text_color(if selected {
                                         theme::accent()
                                     } else {
@@ -388,7 +381,7 @@ impl WorkflowsPage {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(theme::TEXT_XS)
                                     .text_color(theme::text_muted())
                                     .child(
                                         wf.steps
@@ -399,12 +392,12 @@ impl WorkflowsPage {
                                     ),
                             ),
                     )
-                    .child(icon_button(
+                    .child(glyph_button(
                         SharedString::from(format!("edit-wf-{}", wf.id)),
                         Icon::Pencil,
                         cx.listener(move |this, _, _, cx| this.edit(&edit, cx)),
                     ))
-                    .child(icon_button(
+                    .child(glyph_button(
                         SharedString::from(format!("rm-wf-{}", wf.id)),
                         Icon::Trash,
                         cx.listener(move |this, _, _, cx| {
@@ -422,7 +415,7 @@ impl WorkflowsPage {
             .mt(px(6.0));
         templates = templates.child(
             div()
-                .text_size(px(11.0))
+                .text_size(theme::TEXT_XS)
                 .text_color(theme::text_muted())
                 .child(t("workflows.from_template")),
         );
@@ -461,7 +454,7 @@ impl WorkflowsPage {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme::TEXT_SM)
                         .text_color(theme::text_muted())
                         .child(t("workflows.name")),
                 )
@@ -486,7 +479,7 @@ impl WorkflowsPage {
                         theme::border_subtle()
                     })
                     .when(on, |s| s.bg(theme::accent_soft()))
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text())
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -515,13 +508,13 @@ impl WorkflowsPage {
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(theme::TEXT_SM)
                                     .text_color(theme::text_muted())
                                     .child(format!("{}.", i + 1)),
                             )
                             .child(field(&step.name))
                             .child(field(&step.model))
-                            .child(icon_button(
+                            .child(glyph_button(
                                 SharedString::from(format!("step-up-{i}")),
                                 Icon::ChevronDown,
                                 cx.listener(move |this, _, _, cx| {
@@ -533,7 +526,7 @@ impl WorkflowsPage {
                                     cx.notify();
                                 }),
                             ))
-                            .child(icon_button(
+                            .child(glyph_button(
                                 SharedString::from(format!("step-rm-{i}")),
                                 Icon::Trash,
                                 cx.listener(move |this, _, _, cx| {
@@ -565,7 +558,7 @@ impl WorkflowsPage {
                                 .gap(px(6.0))
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(theme::TEXT_XS)
                                         .text_color(theme::text_muted())
                                         .child(t("workflows.skills")),
                                 )
@@ -681,7 +674,7 @@ impl WorkflowsPage {
                                 div()
                                     .truncate()
                                     .flex_1()
-                                    .text_size(px(13.0))
+                                    .text_size(theme::TEXT_MD)
                                     .text_color(if viewing {
                                         theme::accent()
                                     } else {
@@ -693,10 +686,15 @@ impl WorkflowsPage {
                                         format_time(run.started)
                                     )),
                             )
-                            .child(div().text_size(px(11.0)).text_color(color).child(label)),
+                            .child(
+                                div()
+                                    .text_size(theme::TEXT_XS)
+                                    .text_color(color)
+                                    .child(label),
+                            ),
                     )
                     .when(!active, |s| {
-                        s.child(icon_button(
+                        s.child(glyph_button(
                             SharedString::from(format!("rm-run-{}", run.id)),
                             Icon::Trash,
                             cx.listener(move |this, _, _, cx| {
@@ -736,7 +734,7 @@ impl WorkflowsPage {
         if !run.input.is_empty() {
             col = col.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text_secondary())
                     .child(t_args("workflows.task", &[("input", &run.input)])),
             );
@@ -779,11 +777,16 @@ impl WorkflowsPage {
                                 div()
                                     .flex_1()
                                     .truncate()
-                                    .text_size(px(12.5))
+                                    .text_size(theme::TEXT_SM)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(format!("{}. {}", i + 1, step.name)),
                             )
-                            .child(div().text_size(px(11.0)).text_color(color).child(label))
+                            .child(
+                                div()
+                                    .text_size(theme::TEXT_XS)
+                                    .text_color(color)
+                                    .child(label),
+                            )
                             .when(!active && result.status != StepStatus::Pending, |s| {
                                 s.child(small_button(
                                     SharedString::from(format!("retry-{i}")),
@@ -817,7 +820,7 @@ impl WorkflowsPage {
                                 } else {
                                     theme::border_subtle()
                                 })
-                                .text_size(px(12.0))
+                                .text_size(theme::TEXT_SM)
                                 .text_color(theme::text_secondary())
                                 .child(shown),
                         )
@@ -859,7 +862,7 @@ impl Render for WorkflowsPage {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(20.0))
+                                        .text_size(theme::TEXT_XL)
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child(t("workflows.title")),
                                 )

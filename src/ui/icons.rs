@@ -59,6 +59,7 @@ icons! {
     Search => "search",
     Spinner => "spinner",
     Refresh => "refresh",
+    Sync => "sync",
     Terminal => "terminal",
     Trash => "trash",
     Undo => "undo",

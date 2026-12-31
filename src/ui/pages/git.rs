@@ -16,7 +16,6 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
 
-use super::skills::{icon_button, muted_note};
 use crate::backend::git::{
     self, Attempt, Branch, Change, ChangeKind, Commit, DiffLine, LineKind, Stash, Status,
 };
@@ -26,6 +25,9 @@ use crate::runtime;
 use crate::state::Stores;
 use crate::ui::components::button::{ButtonVariant, button, small_button};
 use crate::ui::components::context_menu::{MenuItem, context_menu};
+use crate::ui::components::field::{field_box, input_field};
+use crate::ui::components::icon_button::glyph_button;
+use crate::ui::components::note::muted_note;
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::spinner::spinner_line;
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
@@ -40,7 +42,6 @@ const POLL: Duration = Duration::from_secs(3);
 pub(super) const MAX_DIFF_LINES: usize = 3000;
 const LEFT_PANE_W: f32 = 340.0;
 const DIFF_ROW_H: f32 = 18.0;
-const DIFF_FONT_SIZE: f32 = 12.0;
 const DIFF_OVERSCAN: usize = 8;
 const DIFF_GUTTER_W: f32 = 44.0 * 2.0 + 14.0 + 8.0;
 
@@ -1157,7 +1158,7 @@ impl GitPage {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(20.0))
+                    .text_size(theme::TEXT_XL)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t("git.title")),
             )
@@ -1208,7 +1209,7 @@ impl GitPage {
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_branches(cx)))
             .child(icon(Icon::Branch, px(13.0)).text_color(theme::text_muted()))
-            .child(div().text_size(px(12.0)).child(branch))
+            .child(div().text_size(theme::TEXT_SM).child(branch))
             .child(icon(Icon::ChevronDown, px(12.0)).text_color(theme::text_muted()));
         div()
             .relative()
@@ -1231,22 +1232,14 @@ impl GitPage {
                 .flex_none()
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .hover(|s| s.bg(theme::hover()))
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         if self.creating {
             rows.push(
-                div()
-                    .flex()
+                input_field(&self.branch_input)
                     .flex_none()
-                    .h(px(30.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .bg(theme::bg_app())
-                    .px(px(8.0))
-                    .child(self.branch_input.clone())
                     .into_any_element(),
             );
         } else {
@@ -1323,19 +1316,7 @@ impl GitPage {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(26.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .bg(theme::bg_app())
-                    .px(px(8.0))
-                    .child(self.stash_input.clone()),
-            )
+            .child(input_field(&self.stash_input).flex_1().h(px(26.0)))
             .child(small_button(
                 "git-stash",
                 t("git.stash"),
@@ -1366,7 +1347,7 @@ impl GitPage {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme::text_muted())
                     .child(t("git.group.stashes").to_uppercase()),
@@ -1376,7 +1357,7 @@ impl GitPage {
                     .px(px(6.0))
                     .rounded(px(8.0))
                     .bg(theme::hover())
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(self.stashes.len().to_string()),
             )
@@ -1400,7 +1381,7 @@ impl GitPage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text())
                             .child(st.message.clone()),
                     )
@@ -1414,7 +1395,7 @@ impl GitPage {
                         t("git.stash.pop"),
                         cx.listener(move |this, _, _, cx| this.stash_pop(i, cx)),
                     ))
-                    .child(icon_button(
+                    .child(glyph_button(
                         SharedString::from(format!("git-stash-drop-{i}")),
                         Icon::Trash,
                         cx.listener(move |this, _, _, cx| this.ask_stash_drop(dropped.clone(), cx)),
@@ -1446,7 +1427,7 @@ impl GitPage {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.5))
+                                .text_size(theme::TEXT_SM)
                                 .child(t_args("git.failed", &[("op", &failure.op)])),
                         )
                         .child(small_button(
@@ -1461,7 +1442,7 @@ impl GitPage {
                                 cx.notify();
                             }),
                         ))
-                        .child(icon_button(
+                        .child(glyph_button(
                             "git-failure-close",
                             Icon::Close,
                             cx.listener(|this, _, _, cx| {
@@ -1477,7 +1458,7 @@ impl GitPage {
                             .max_h(px(180.0))
                             .overflow_y_scroll()
                             .font_family(theme::FONT)
-                            .text_size(px(11.5))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_secondary())
                             .child(failure.output.clone()),
                     )
@@ -1491,16 +1472,7 @@ impl GitPage {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .h(px(88.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme::border_subtle())
-                    .bg(theme::bg_app())
-                    .child(self.message.clone()),
-            )
+            .child(field_box(&self.message).h(px(88.0)))
             .child(
                 button(
                     "git-commit",
@@ -1530,7 +1502,7 @@ impl GitPage {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme::text_muted())
                     .child(title.to_uppercase()),
@@ -1541,7 +1513,7 @@ impl GitPage {
                     .px(px(6.0))
                     .rounded(px(8.0))
                     .bg(theme::hover())
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .text_color(theme::text_muted())
                     .child(count.to_string()),
             )
@@ -1578,7 +1550,7 @@ impl GitPage {
             Group::Staged => {
                 let paths = Self::paths_of(change);
                 actions.push(
-                    icon_button(
+                    glyph_button(
                         id("unstage"),
                         Icon::Minus,
                         cx.listener(move |this, _, _, cx| this.unstage(paths.clone(), cx)),
@@ -1590,7 +1562,7 @@ impl GitPage {
                 let for_discard = change.clone();
                 let paths = Self::paths_of(change);
                 actions.push(
-                    icon_button(
+                    glyph_button(
                         id("discard"),
                         Icon::Undo,
                         cx.listener(move |this, _, _, cx| {
@@ -1600,7 +1572,7 @@ impl GitPage {
                     .into_any_element(),
                 );
                 actions.push(
-                    icon_button(
+                    glyph_button(
                         id("stage"),
                         Icon::Plus,
                         cx.listener(move |this, _, _, cx| this.stage(paths.clone(), cx)),
@@ -1611,7 +1583,7 @@ impl GitPage {
             Group::Conflicts => {
                 let paths = Self::paths_of(change);
                 actions.push(
-                    icon_button(
+                    glyph_button(
                         id("resolve"),
                         Icon::Plus,
                         cx.listener(move |this, _, _, cx| this.stage(paths.clone(), cx)),
@@ -1677,7 +1649,7 @@ impl GitPage {
                         div()
                             .w(px(12.0))
                             .flex_none()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(kind_color(change.kind))
                             .child(change.kind.letter()),
@@ -1694,7 +1666,7 @@ impl GitPage {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text())
                             .child(name),
                     )
@@ -1703,7 +1675,7 @@ impl GitPage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .child(dir),
                     ),
@@ -1729,7 +1701,7 @@ impl GitPage {
             groups.extend(overflow_note(status.conflicts.len()));
         }
         if !status.staged.is_empty() {
-            let unstage_all = icon_button(
+            let unstage_all = glyph_button(
                 "git-unstage-all",
                 Icon::Minus,
                 cx.listener(|this, _, _, cx| this.unstage_all(cx)),
@@ -1747,13 +1719,13 @@ impl GitPage {
             groups.extend(overflow_note(status.staged.len()));
         }
         if !status.unstaged.is_empty() {
-            let discard_all = icon_button(
+            let discard_all = glyph_button(
                 "git-discard-all",
                 Icon::Undo,
                 cx.listener(|this, _, _, cx| this.ask_discard_all(cx)),
             )
             .into_any_element();
-            let stage_all = icon_button(
+            let stage_all = glyph_button(
                 "git-stage-all",
                 Icon::Plus,
                 cx.listener(|this, _, _, cx| this.stage_all(cx)),
@@ -1817,7 +1789,7 @@ impl GitPage {
                 .items_center()
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_size(theme::TEXT_SM)
                 .when(active, |s| {
                     s.bg(theme::accent_soft()).text_color(theme::accent())
                 })
@@ -1861,7 +1833,7 @@ impl GitPage {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text())
                             .child(c.subject.clone()),
                     )
@@ -1869,7 +1841,7 @@ impl GitPage {
                         div()
                             .flex()
                             .gap(px(8.0))
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .text_color(theme::text_muted())
                             .child(
                                 div()
@@ -1948,7 +1920,7 @@ impl GitPage {
                         div()
                             .w(px(12.0))
                             .flex_none()
-                            .text_size(px(11.0))
+                            .text_size(theme::TEXT_XS)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(kind_color(f.kind))
                             .child(f.kind.letter()),
@@ -1958,7 +1930,7 @@ impl GitPage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.0))
+                            .text_size(theme::TEXT_SM)
                             .text_color(theme::text())
                             .child(f.path.clone()),
                     )
@@ -1981,7 +1953,7 @@ impl GitPage {
             .shadow(theme::shadow_raised())
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme::TEXT_XS)
                     .font_family(theme::FONT)
                     .text_color(theme::text_muted())
                     .child(format!(
@@ -1993,7 +1965,7 @@ impl GitPage {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(theme::TEXT_SM)
                     .text_color(theme::text())
                     .child(self.commit_message.clone()),
             )
@@ -2057,7 +2029,7 @@ pub(super) fn diff_view(
     let char_w = ts
         .advance(
             ts.resolve_font(&gpui::font(theme::FONT)),
-            px(DIFF_FONT_SIZE),
+            theme::TEXT_SM,
             'm',
         )
         .map(|s| f32::from(s.width))
@@ -2089,7 +2061,7 @@ pub(super) fn diff_view(
             .py(px(8.0))
             .border_b_1()
             .border_color(theme::border_subtle())
-            .text_size(px(12.5))
+            .text_size(theme::TEXT_SM)
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .truncate()
             .child(title),
@@ -2154,7 +2126,7 @@ pub(super) fn diff_row(line: &DiffLine) -> AnyElement {
         .h(px(DIFF_ROW_H))
         .w_full()
         .font_family(theme::FONT)
-        .text_size(px(DIFF_FONT_SIZE))
+        .text_size(theme::TEXT_SM)
         .when_some(bg, |s, bg| s.bg(bg))
         .child(num(line.old))
         .child(num(line.new))
@@ -2173,7 +2145,7 @@ pub(super) fn diff_row(line: &DiffLine) -> AnyElement {
 fn loading_note(id: &'static str) -> AnyElement {
     spinner_line(id, t("git.loading"))
         .mt(px(6.0))
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .text_color(theme::text_muted())
         .into_any_element()
 }

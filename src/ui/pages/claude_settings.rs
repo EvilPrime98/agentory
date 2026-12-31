@@ -9,12 +9,13 @@ use gpui::{
 };
 use serde_json::{Map, Value};
 
-use super::skills::icon_button;
 use crate::backend::claude_settings::{self as store, Catalog, Kind, Setting, Shape};
 use crate::i18n::{t, t_args};
 use crate::ui::components::button::small_button;
 use crate::ui::components::checkbox::checkbox;
 use crate::ui::components::dropdown::dropdown;
+use crate::ui::components::field::{field_box, input_field};
+use crate::ui::components::icon_button::glyph_button;
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::segmented::segmented;
 use crate::ui::components::text_area::{TextArea, TextAreaEvent};
@@ -207,7 +208,7 @@ fn topic_label(id: &str) -> String {
 
 fn note(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .text_color(theme::text_muted())
         .child(text.into())
 }
@@ -227,7 +228,7 @@ fn badge(text: String, color: gpui::Rgba) -> Div {
         .rounded(px(8.0))
         .border_1()
         .border_color(color)
-        .text_size(px(10.5))
+        .text_size(theme::TEXT_XS)
         .text_color(color)
         .child(text)
 }
@@ -246,19 +247,20 @@ fn code_block(text: String) -> Div {
     box_frame()
         .py(px(8.0))
         .overflow_hidden()
-        .text_size(px(12.0))
+        .text_size(theme::TEXT_SM)
         .text_color(theme::text_secondary())
         .child(div().flex_1().min_w_0().child(text))
 }
 
 fn editor_box(field: &Field, min_rows: usize, cx: &gpui::App) -> Div {
     match &field.editor {
-        Editor::Line(input) => box_frame().h(px(32.0)).child(input.clone()),
+        Editor::Line(input) => div().flex().flex_col().child(input_field(input)),
         Editor::Area(area) => {
             let rows = area.read(cx).rows().clamp(min_rows, AREA_MAX_ROWS);
-            box_frame()
-                .h(px(TextArea::height_for_rows(rows) + 2.0))
-                .child(area.clone())
+            div()
+                .flex()
+                .flex_col()
+                .child(field_box(area).h(px(TextArea::height_for_rows(rows) + 2.0)))
         }
     }
 }
@@ -846,10 +848,10 @@ impl ClaudeSettingsPage {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .text_size(px(12.5))
+                            .text_size(theme::TEXT_SM)
                             .child(text),
                     )
-                    .child(icon_button(
+                    .child(glyph_button(
                         SharedString::from(format!("remove-{}-{i}", setting.key)),
                         Icon::Close,
                         cx.listener(move |this, _, _, cx| {
@@ -998,13 +1000,13 @@ impl ClaudeSettingsPage {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .text_size(px(12.5))
+                            .text_size(theme::TEXT_SM)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(name.to_string()),
                     )
                     .children(self.save_button(&id, cx))
                     .children(reveal)
-                    .child(icon_button(
+                    .child(glyph_button(
                         SharedString::from(format!("remove-{id}")),
                         Icon::Close,
                         cx.listener(move |this, _, _, cx| this.put(&path, None, cx)),
@@ -1066,11 +1068,10 @@ impl ClaudeSettingsPage {
                             this.env_error_key = None;
                             cx.notify();
                         }))
-                        .child(div().text_size(px(12.5)).child(name))
+                        .child(div().text_size(theme::TEXT_SM).child(name))
                         .child(note(variable.description.as_str()))
                 }))
         });
-        let field = |input: &Entity<TextInput>| box_frame().h(px(32.0)).child(input.clone());
         div()
             .flex()
             .flex_col()
@@ -1079,7 +1080,7 @@ impl ClaudeSettingsPage {
             .border_t_1()
             .border_color(theme::border_subtle())
             .child(note(t("claude_settings.env.add_title")))
-            .child(field(&self.env_name))
+            .child(input_field(&self.env_name))
             .children(suggestions)
             .children(exact.map(|v| note(v.description.clone())))
             .child(
@@ -1087,7 +1088,7 @@ impl ClaudeSettingsPage {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(field(&self.env_value).flex_1().min_w_0())
+                    .child(input_field(&self.env_value).flex_1())
                     .child(small_button(
                         "env-add",
                         t("claude_settings.add"),
@@ -1141,7 +1142,7 @@ impl ClaudeSettingsPage {
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(theme::TEXT_MD)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(key),
                             )
@@ -1154,7 +1155,7 @@ impl ClaudeSettingsPage {
                     .when(!meta.is_empty(), |s| {
                         s.child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme::TEXT_XS)
                                 .text_color(theme::text_faint())
                                 .child(meta),
                         )
@@ -1273,7 +1274,7 @@ impl ClaudeSettingsPage {
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
-                    .text_size(px(12.5))
+                    .text_size(theme::TEXT_SM)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::hover()))
                     .when(!searching && self.topic == id, |s| {
@@ -1291,7 +1292,7 @@ impl ClaudeSettingsPage {
                         s.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.0))
+                                .text_size(theme::TEXT_XS)
                                 .text_color(theme::accent())
                                 .child(count.to_string()),
                         )
@@ -1331,7 +1332,7 @@ impl ClaudeSettingsPage {
         for group in found.chunk_by(|a, b| a.0 == b.0) {
             content.push(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme::TEXT_LG)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(topic_label(group[0].0))
                     .into_any_element(),
@@ -1410,7 +1411,7 @@ impl Render for ClaudeSettingsPage {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(20.0))
+                            .text_size(theme::TEXT_XL)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(t("claude_settings.title")),
                     )
@@ -1453,14 +1454,14 @@ impl Render for ClaudeSettingsPage {
             .px(px(24.0))
             .pb(px(12.0))
             .child(
-                box_frame()
+                field_box(&self.search)
                     .flex_none()
                     .items_center()
                     .gap(px(8.0))
+                    .px(px(10.0))
                     .w(px(360.0))
                     .h(px(32.0))
-                    .child(icon(Icon::Search, px(13.0)).text_color(theme::text_faint()))
-                    .child(self.search.clone()),
+                    .leading(icon(Icon::Search, px(13.0)).text_color(theme::text_faint())),
             )
             .child(checkbox(
                 "claude-settings-only-set",
