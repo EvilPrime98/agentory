@@ -1,7 +1,7 @@
 # Skill models are launch flags
 
 The model picked for a skill on the Skills page, or for a doc on the Docs page, is saved in the
-projects file and passed to the new session as `claude --model`. It is not written to `SKILL.md`.
+project file (ADR 0043) and passed to the new session as `claude --model`. It is not written to `SKILL.md`.
 
 - Syncing or updating a skill replaces its folder with the repo's copy, which would lose the
   choice.
@@ -14,7 +14,8 @@ The limits that follow:
 - It applies to the Skills page's Run and the Docs page's Play only. `/skill` typed in a running
   session, and skills dropped on an office worker, keep that session's model.
 - It lasts for the whole session, not only the skill's turn.
-- A version of the app without these fields drops them the next time it saves the projects file.
+- The Global project's choices are in `projects.json`, and a version of the app without these fields
+  drops them the next time it saves that file.
 
 A skill can name its own `model` in `SKILL.md`. Until another model is picked, the selector shows
 that one and Run passes it, so the whole session starts on it.
