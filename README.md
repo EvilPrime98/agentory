@@ -58,7 +58,7 @@ one is waiting on you. Agentory puts them in one place and tells you.
   conversation to it again.
 - **Parked ideas.** `Ctrl+Alt+I` saves a one-line idea without leaving what you are doing. Parked
   ideas start a session when you choose; agents never pick them up.
-- **Voice dictation.** Optional, fully local (Whisper); toggle it with `Ctrl+Alt+M`.
+- **Voice dictation.** Optional, fully local (TinyASR, English and Spanish); toggle it with `Ctrl+Alt+M`.
 - **Leaves your setup alone.** Status comes from hooks injected with
   `claude --settings <generated file>`, so tracking a session edits none of your Claude settings, and
   sessions started outside Agentory are unaffected.

@@ -69,10 +69,10 @@ pub fn start(
 fn pick(device: &str) -> Result<cpal::Device, String> {
     let host = cpal::default_host();
     if !device.is_empty() {
-        if let Ok(mut all) = host.input_devices() {
-            if let Some(d) = all.find(|d| d.name().is_ok_and(|n| n == device)) {
-                return Ok(d);
-            }
+        if let Ok(mut all) = host.input_devices()
+            && let Some(d) = all.find(|d| d.name().is_ok_and(|n| n == device))
+        {
+            return Ok(d);
         }
         tracing::warn!("microphone `{device}` not found, using the default");
     }

@@ -9,9 +9,9 @@ license = "GPL-3.0-or-later"
 members = [".", "agentory-helper"]
 
 [features]
-# Local speech-to-text: cpal capture plus sherpa-onnx (Whisper and Silero VAD). Off by default; the
-# sherpa-onnx shared libraries must sit next to the executable.
-speech = ["dep:sherpa-onnx", "dep:cpal"]
+# Local speech-to-text: cpal capture plus TinyASR (recognizer and Silero VAD, pure Rust). Off by
+# default: cpal needs system audio libraries on Linux.
+speech = ["dep:tinyasr", "dep:cpal"]
 
 [dependencies]
 gpui-ce = "0.2.2"
@@ -20,6 +20,7 @@ anyhow = "1"
 claude-spm = { git = "https://github.com/EvilPrime98/claude-spm", rev = "3be15ce20153cd4091e3d111600fa934fb19defd" }
 dirs = "6"
 donechime = { git = "https://github.com/EvilPrime98/donechime", rev = "cf73a7e15ed8b59bf20bf1fe42a5134d323f139b" }
+flate2 = "1"
 futures-channel = "0.3"
 futures-util = "0.3"
 getrandom = "0.3"
@@ -46,7 +47,7 @@ notify = "8"
 ropey = "1"
 unicode-segmentation = "1"
 cpal = { version = "0.16", optional = true }
-sherpa-onnx = { version = "2.0.2", default-features = false, features = ["shared"], optional = true }
+tinyasr = { version = "=0.1.0", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation", "Win32_System_Registry", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_Storage_FileSystem"] }

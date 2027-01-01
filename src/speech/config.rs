@@ -6,8 +6,9 @@ use crate::state::prefs::Prefs;
 pub struct ModelFile {
     pub name: &'static str,
     pub url: &'static str,
-    pub sha256: &'static str,
-    pub size: u64,
+    pub packed_sha256: &'static str,
+    pub packed_size: u64,
+    pub unpacked_size: u64,
 }
 
 pub struct ModelSpec {
@@ -15,40 +16,36 @@ pub struct ModelSpec {
     pub files: &'static [ModelFile],
 }
 
-pub const ENCODER: &str = "small-encoder.int8.onnx";
-pub const DECODER: &str = "small-decoder.int8.onnx";
-pub const TOKENS: &str = "small-tokens.txt";
+pub const ASR_MODEL: &str = "en-es-it-pt.tzf";
 pub const VAD_MODEL: &str = "silero_vad.onnx";
 
-pub const WHISPER_SMALL: ModelSpec = ModelSpec {
-    dir: "whisper-small-int8",
+pub const TINYASR: ModelSpec = ModelSpec {
+    dir: "tinyasr-en-es-it-pt",
     files: &[
         ModelFile {
-            name: ENCODER,
-            url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-encoder.int8.onnx",
-            sha256: "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
-            size: 112_442_483,
-        },
-        ModelFile {
-            name: DECODER,
-            url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-decoder.int8.onnx",
-            sha256: "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
-            size: 262_226_114,
-        },
-        ModelFile {
-            name: TOKENS,
-            url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-tokens.txt",
-            sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
-            size: 816_730,
+            name: ASR_MODEL,
+            url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/en-es-it-pt.tzf.gz",
+            packed_sha256: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+            packed_size: 32_201_841,
+            unpacked_size: 36_923_569,
         },
         ModelFile {
             name: VAD_MODEL,
-            url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
-            sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
-            size: 643_854,
+            url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/silero_vad.onnx.gz",
+            packed_sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+            packed_size: 1_936_861,
+            unpacked_size: 2_204_103,
         },
     ],
 };
+
+pub const OLD_MODEL_DIR: &str = "whisper-small-int8";
+pub const OLD_MODEL_FILES: [&str; 4] = [
+    "small-encoder.int8.onnx",
+    "small-decoder.int8.onnx",
+    "small-tokens.txt",
+    "silero_vad.onnx",
+];
 
 pub fn models_root() -> Option<PathBuf> {
     Some(
