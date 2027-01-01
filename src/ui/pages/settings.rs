@@ -1318,7 +1318,7 @@ impl SettingsPage {
 
         let status = match downloading {
             Some(bytes) => {
-                let total = crate::speech::model::total_size().max(1);
+                let total = crate::speech::model::download_size().max(1);
                 t_args(
                     "speech.downloading",
                     &[("percent", &(bytes * 100 / total).to_string())],

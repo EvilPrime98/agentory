@@ -8,7 +8,9 @@ pub mod model;
 pub mod pipeline;
 
 #[cfg(feature = "speech")]
-mod sherpa;
+mod resample;
+#[cfg(feature = "speech")]
+mod tinyasr;
 #[cfg(feature = "speech")]
 mod vad;
 

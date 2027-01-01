@@ -59,7 +59,9 @@ pub fn write_saved(projects: &[&Project]) -> std::io::Result<()> {
 fn has_global_data(global: &Project) -> bool {
     !global.skill_args.is_empty()
         || !global.skill_models.is_empty()
+        || !global.skill_efforts.is_empty()
         || !global.doc_models.is_empty()
+        || !global.doc_efforts.is_empty()
         || global.extras_collapsed
 }
 
@@ -76,7 +78,9 @@ fn assemble(saved: Vec<Project>) -> Vec<Project> {
     if let Some(saved) = globals.into_iter().next() {
         global.skill_args = saved.skill_args;
         global.skill_models = saved.skill_models;
+        global.skill_efforts = saved.skill_efforts;
         global.doc_models = saved.doc_models;
+        global.doc_efforts = saved.doc_efforts;
         global.extras_collapsed = saved.extras_collapsed;
     }
     let mut items = vec![global];
@@ -357,6 +361,23 @@ impl ProjectsStore {
         }
     }
 
+    pub fn set_skill_effort(
+        &mut self,
+        id: &str,
+        skill: &str,
+        effort: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if set_entry(&mut project.skill_efforts, skill, effort) {
+            self.save();
+            self.revision += 1;
+            cx.notify();
+        }
+    }
+
     pub fn set_doc_model(
         &mut self,
         id: &str,
@@ -368,6 +389,23 @@ impl ProjectsStore {
             return;
         };
         if set_entry(&mut project.doc_models, path, model) {
+            self.save();
+            self.revision += 1;
+            cx.notify();
+        }
+    }
+
+    pub fn set_doc_effort(
+        &mut self,
+        id: &str,
+        path: &str,
+        effort: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.items.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if set_entry(&mut project.doc_efforts, path, effort) {
             self.save();
             self.revision += 1;
             cx.notify();
@@ -481,11 +519,15 @@ mod tests {
         saved.skill_args.insert("com".into(), "--apply".into());
         saved.skill_models.insert("com".into(), "haiku".into());
         saved.doc_models.insert("docs/a.md".into(), "opus".into());
+        saved.skill_efforts.insert("com".into(), "low".into());
+        saved.doc_efforts.insert("docs/a.md".into(), "max".into());
         saved.extras_collapsed = true;
         let global = assemble(vec![saved.clone()]).remove(0);
         assert_eq!(global.skill_args, saved.skill_args);
         assert_eq!(global.skill_models, saved.skill_models);
         assert_eq!(global.doc_models, saved.doc_models);
+        assert_eq!(global.skill_efforts, saved.skill_efforts);
+        assert_eq!(global.doc_efforts, saved.doc_efforts);
         assert!(global.extras_collapsed);
     }
 
@@ -509,5 +551,16 @@ mod tests {
         ));
         assert!(set_entry(&mut global.doc_models, "docs/a.md", None));
         assert!(!has_global_data(&global));
+    }
+
+    #[test]
+    fn global_is_saved_for_an_effort_alone() {
+        type Efforts = fn(&mut Project) -> &mut BTreeMap<String, String>;
+        let maps: [Efforts; 2] = [|p| &mut p.skill_efforts, |p| &mut p.doc_efforts];
+        for map in maps {
+            let mut global = Project::global();
+            assert!(set_entry(map(&mut global), "a", Some("high")));
+            assert!(has_global_data(&global));
+        }
     }
 }

@@ -57,10 +57,9 @@ fn run(config: PipelineConfig, events: &Events, stop: &Arc<AtomicBool>) -> Resul
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
 
-    use sherpa_onnx::LinearResampler;
-
     use super::engine::SAMPLE_RATE;
-    use super::sherpa::WhisperEngine;
+    use super::resample::Resampler;
+    use super::tinyasr::TinyAsrEngine;
     use super::vad::Vad;
     use crate::platform::audio;
 
@@ -75,7 +74,7 @@ fn run(config: PipelineConfig, events: &Events, stop: &Arc<AtomicBool>) -> Resul
         std::thread::Builder::new()
             .name("agentory-stt".into())
             .spawn(move || {
-                let mut engine = match WhisperEngine::new(&dir, language.as_deref()) {
+                let mut engine = match TinyAsrEngine::new(&dir, language.as_deref()) {
                     Ok(engine) => {
                         let _ = ready_tx.send(Ok(()));
                         engine
@@ -110,13 +109,10 @@ fn run(config: PipelineConfig, events: &Events, stop: &Arc<AtomicBool>) -> Resul
         })
     };
     let capture = audio::start(&config.device, tx, dropped.clone(), on_error)?;
-    let resampler = if capture.sample_rate == SAMPLE_RATE {
+    let mut resampler = if capture.sample_rate == SAMPLE_RATE {
         None
     } else {
-        Some(
-            LinearResampler::create(capture.sample_rate as i32, SAMPLE_RATE as i32)
-                .ok_or("cannot create the audio resampler")?,
-        )
+        Some(Resampler::new(capture.sample_rate)?)
     };
 
     let mut segmenter = Segmenter {
@@ -125,9 +121,9 @@ fn run(config: PipelineConfig, events: &Events, stop: &Arc<AtomicBool>) -> Resul
         segments: seg_tx,
         events: events.clone(),
     };
-    let feed = |segmenter: &mut Segmenter, chunk: Vec<f32>| {
-        let chunk = match &resampler {
-            Some(r) => r.resample(&chunk, false),
+    let mut feed = |segmenter: &mut Segmenter, chunk: Vec<f32>| {
+        let chunk = match &mut resampler {
+            Some(r) => r.push(&chunk),
             None => chunk,
         };
         segmenter.feed(&chunk);
@@ -150,6 +146,9 @@ fn run(config: PipelineConfig, events: &Events, stop: &Arc<AtomicBool>) -> Resul
     drop(capture);
     while let Ok(chunk) = rx.try_recv() {
         feed(&mut segmenter, chunk);
+    }
+    if let Some(r) = &mut resampler {
+        segmenter.feed(&r.finish());
     }
     segmenter.finish();
     drop(segmenter);

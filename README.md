@@ -40,7 +40,7 @@ one is waiting on you. Agentory puts them in one place and tells you.
   searches the SkillsMP market (set `SKILLSMP_API_KEY` for a higher quota), installs market skills pinned to
   the commit you reviewed, updates them to the latest commit after a new review, installs into the global
   skills folder, and shows each skill's context cost, usage and overlaps. Each skill, and each doc on
-  the Docs page, can be given the model its new sessions start on. New skills can be drafted there
+  the Docs page, can be given the model and effort its new sessions start on. New skills can be drafted there
   too, with their instructions and main front matter fields.
 - **Claude Code settings editor.** The **Settings** row under **Global** edits
   `~/.claude/settings.json` (or the one in `CLAUDE_CONFIG_DIR`): every option usable in that file,
@@ -58,7 +58,7 @@ one is waiting on you. Agentory puts them in one place and tells you.
   conversation to it again.
 - **Parked ideas.** `Ctrl+Alt+I` saves a one-line idea without leaving what you are doing. Parked
   ideas start a session when you choose; agents never pick them up.
-- **Voice dictation.** Optional, fully local (Whisper); toggle it with `Ctrl+Alt+M`.
+- **Voice dictation.** Optional, fully local (TinyASR, English and Spanish); toggle it with `Ctrl+Alt+M`.
 - **Leaves your setup alone.** Status comes from hooks injected with
   `claude --settings <generated file>`, so tracking a session edits none of your Claude settings, and
   sessions started outside Agentory are unaffected.

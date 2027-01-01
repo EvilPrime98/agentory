@@ -334,7 +334,7 @@ fn mic_button(stores: &Stores, session_id: &str, cx: &Context<SessionsPage>) -> 
     let here = speech.session() == Some(session_id);
     let phase = if here { speech.phase() } else { Phase::Idle };
     let (label, color) = if let Some(bytes) = speech.download {
-        let total = crate::speech::model::total_size().max(1);
+        let total = crate::speech::model::download_size().max(1);
         (
             t_args_pct("speech.downloading", bytes * 100 / total),
             theme::text_secondary(),

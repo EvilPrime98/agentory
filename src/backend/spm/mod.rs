@@ -10,7 +10,8 @@ use std::path::Path;
 pub use claude_spm::{AvailableSkill, Hit, Review, Snapshot, parse_market_ref};
 use claude_spm::{Config, InstallOptions, Outcome, RepoAdded, Report, SkillReport, Spm};
 
-use crate::model::DoctorReport;
+use crate::model::{DoctorReport, LaunchFlags};
+use crate::state::prefs::BARE_EFFORTS;
 
 const DOCTOR_DAYS: u32 = 60;
 
@@ -46,29 +47,42 @@ pub fn read_snapshot(project: &Path) -> Snapshot {
     client().snapshot(project)
 }
 
-pub fn declared_models(project: &Path, skills: &[String]) -> BTreeMap<String, String> {
+pub fn declared_flags(project: &Path, skills: &[String]) -> BTreeMap<String, LaunchFlags> {
     let dir = project.join(".claude").join("skills");
     skills
         .iter()
         .filter_map(|name| {
             let text = std::fs::read_to_string(dir.join(name).join("SKILL.md")).ok()?;
-            Some((name.clone(), declared_model(&text)?.to_string()))
+            let flags = LaunchFlags {
+                model: declared_model(&text).map(str::to_string),
+                effort: declared_effort(&text).map(str::to_string),
+            };
+            (flags != LaunchFlags::default()).then(|| (name.clone(), flags))
         })
         .collect()
 }
 
-/// The frontmatter `model`, when it names one that is safe to pass as an argument. Read line by
-/// line, because a `SKILL.md` with an unquoted `:` elsewhere is not valid YAML.
-fn declared_model(text: &str) -> Option<&str> {
+/// A frontmatter value, without its quotes or trailing comment. Read line by line, because a
+/// `SKILL.md` with an unquoted `:` elsewhere is not valid YAML.
+fn frontmatter_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let mut lines = text.trim_start_matches('\u{feff}').lines();
     lines.next().filter(|l| l.trim_end() == "---")?;
     let value = lines
         .take_while(|l| l.trim_end() != "---")
-        .find_map(|l| l.strip_prefix("model:"))?;
-    let value = value.split(" #").next()?.trim().trim_matches(['"', '\'']);
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?;
+    Some(value.split(" #").next()?.trim().trim_matches(['"', '\'']))
+}
+
+/// The frontmatter `model`, when it names one that is safe to pass as an argument.
+fn declared_model(text: &str) -> Option<&str> {
+    let value = frontmatter_value(text, "model")?;
     let safe = |c: char| c.is_ascii_alphanumeric() || "-._:/[]@".contains(c);
     let names_one = !matches!(value, "" | "inherit" | "default") && !value.starts_with('-');
     (names_one && value.chars().all(safe)).then_some(value)
+}
+
+fn declared_effort(text: &str) -> Option<&str> {
+    frontmatter_value(text, "effort").filter(|v| BARE_EFFORTS[1..].contains(v))
 }
 
 pub async fn set_skill_enabled(
@@ -296,9 +310,12 @@ mod tests {
         );
     }
 
+    fn skill_md(line: &str) -> String {
+        format!("---\r\nname: a\r\ndescription: b: c\r\n{line}\r\n---\r\n")
+    }
+
     #[test]
     fn only_a_usable_frontmatter_model_is_declared() {
-        let of = |line: &str| format!("---\r\nname: a\r\ndescription: b: c\r\n{line}\r\n---\r\n");
         for (line, model) in [
             ("model: opus", Some("opus")),
             (
@@ -311,8 +328,22 @@ mod tests {
             ("model: --resume", None),
             ("effort: high", None),
         ] {
-            assert_eq!(declared_model(&of(line)), model, "{line}");
+            assert_eq!(declared_model(&skill_md(line)), model, "{line}");
         }
         assert_eq!(declared_model("# no frontmatter\nmodel: opus\n"), None);
+    }
+
+    #[test]
+    fn only_a_known_frontmatter_effort_is_declared() {
+        for (line, effort) in [
+            ("effort: high", Some("high")),
+            ("effort: \"max\" # why", Some("max")),
+            ("effort: huge", None),
+            ("effort: --resume", None),
+            ("model: opus", None),
+        ] {
+            assert_eq!(declared_effort(&skill_md(line)), effort, "{line}");
+        }
+        assert_eq!(declared_effort("# no frontmatter\neffort: high\n"), None);
     }
 }

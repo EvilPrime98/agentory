@@ -8,7 +8,7 @@ use gpui::{Context, SharedString};
 
 use crate::backend::spm::{self, AvailableSkill, Hit, Prepared, Review, Snapshot};
 use crate::i18n::{t, t_args};
-use crate::model::DoctorReport;
+use crate::model::{DoctorReport, LaunchFlags};
 use crate::runtime;
 use crate::ui::confirm::{self, ConfirmOptions};
 use crate::ui::toast;
@@ -17,7 +17,7 @@ use crate::ui::toast;
 pub struct SkillsStore {
     pub project: Option<PathBuf>,
     pub snapshot: Snapshot,
-    pub declared_models: BTreeMap<String, String>,
+    pub declared_flags: BTreeMap<String, LaunchFlags>,
     pub doctor: Option<DoctorReport>,
     /// Skills in the repo pool (`spm available`), installed ones included.
     pub available: Vec<AvailableSkill>,
@@ -49,7 +49,7 @@ impl SkillsStore {
         self.project = project;
         self.generation += 1;
         self.snapshot = Snapshot::default();
-        self.declared_models.clear();
+        self.declared_flags.clear();
         self.doctor = None;
         self.outdated.clear();
         self.available.clear();
@@ -141,16 +141,16 @@ impl SkillsStore {
         };
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let (snapshot, models) = runtime::run(async move {
+            let (snapshot, declared) = runtime::run(async move {
                 let snapshot = spm::read_snapshot(&dir);
-                let models = spm::declared_models(&dir, &snapshot.installed);
-                (snapshot, models)
+                let declared = spm::declared_flags(&dir, &snapshot.installed);
+                (snapshot, declared)
             })
             .await;
             this.update(cx, |s, cx| {
                 if s.generation == generation {
                     s.snapshot = snapshot;
-                    s.declared_models = models;
+                    s.declared_flags = declared;
                     s.revision += 1;
                     cx.notify();
                 }
