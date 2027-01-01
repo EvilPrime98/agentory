@@ -117,8 +117,13 @@ fn folder_settings_have_app_and_project_levels() {
         &["set", "docs-dir", r"notes\specs", "--project", inside],
     );
     assert_eq!(json(&out)["value"], "notes/specs");
-    assert_eq!(saved()[0]["docsDir"], "notes/specs");
-    assert_eq!(saved()[0]["defaultShell"], "pwsh");
+    let moved = || -> serde_json::Value {
+        let file = root.join(".agentory").join("project.json");
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    };
+    assert_eq!(moved()["docsDir"], "notes/specs");
+    assert_eq!(moved()["defaultShell"], "pwsh");
+    assert!(saved()[0].get("defaultShell").is_none());
     assert_eq!(get(&["get", "docs-dir"]), "documentation");
 
     for bad in [".", "../x", "/etc", r"C:\x"] {
@@ -139,7 +144,7 @@ fn folder_settings_have_app_and_project_levels() {
             .status
             .success()
     );
-    assert!(saved()[0].get("docsDir").is_none());
+    assert!(moved().get("docsDir").is_none());
     assert!(
         agentory(&dir, &["set", "docs-dir", "x", "--project", inside])
             .status
@@ -147,7 +152,7 @@ fn folder_settings_have_app_and_project_levels() {
     );
     let out = agentory(&dir, &["reset", "docs-dir", "--project", inside]);
     assert_eq!(json(&out)["value"], "documentation");
-    assert!(saved()[0].get("docsDir").is_none());
+    assert!(moved().get("docsDir").is_none());
 
     assert!(agentory(&dir, &["set", "docs-dir", " "]).status.success());
     assert_eq!(get(&["get", "docs-dir"]), "docs");

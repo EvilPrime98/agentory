@@ -53,6 +53,12 @@ fn stored(env: &Env) -> Value {
     serde_json::from_str::<Value>(&text).unwrap()[0].clone()
 }
 
+fn settings(env: &Env) -> Value {
+    let file = env.project.join(".agentory").join("project.json");
+    let text = std::fs::read_to_string(file).unwrap_or_else(|_| "{}".into());
+    serde_json::from_str(&text).unwrap()
+}
+
 #[test]
 fn name_is_read_set_and_cleared() {
     let env = setup("name");
@@ -67,20 +73,20 @@ fn name_is_read_set_and_cleared() {
     let out = project(&env, &["name", "  My\nAPI "]);
     assert!(out.status.success());
     assert_eq!(json_out(&out)["name"], "My API");
-    assert_eq!(stored(&env)["customName"], "My API");
+    assert_eq!(settings(&env)["customName"], "My API");
     assert_eq!(stored(&env)["name"], "project");
     assert_eq!(json_out(&project(&env, &["name"]))["name"], "My API");
 
     let out = project(&env, &["name", "--clear"]);
     assert!(out.status.success());
     assert_eq!(json_out(&out)["name"], "project");
-    assert!(stored(&env).get("customName").is_none());
+    assert!(settings(&env).get("customName").is_none());
 
     for reset in ["  ", "project"] {
         project(&env, &["name", "x"]);
         let out = project(&env, &["name", reset]);
         assert_eq!(json_out(&out)["name"], "project", "{reset:?}");
-        assert!(stored(&env).get("customName").is_none(), "{reset:?}");
+        assert!(settings(&env).get("customName").is_none(), "{reset:?}");
     }
 }
 
@@ -150,7 +156,7 @@ fn other_writes_keep_the_custom_name_and_the_fold() {
         &["add", "Build", "--command", "make"],
     );
     assert!(out.status.success());
-    assert_eq!(stored(&env)["customName"], "My API");
+    assert_eq!(settings(&env)["customName"], "My API");
     assert_eq!(stored(&env)["extrasCollapsed"], true);
 }
 
@@ -172,6 +178,6 @@ fn bad_usage_changes_nothing() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert_eq!(error(&out)["code"], "usage", "{args:?}");
     }
-    assert!(stored(&env).get("customName").is_none());
+    assert!(settings(&env).get("customName").is_none());
     assert!(stored(&env).get("extrasCollapsed").is_none());
 }

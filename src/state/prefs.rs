@@ -268,7 +268,7 @@ pub fn read_map() -> std::io::Result<Map> {
     read_map_at(&p)
 }
 
-fn read_map_at(p: &Path) -> std::io::Result<Map> {
+pub(crate) fn read_map_at(p: &Path) -> std::io::Result<Map> {
     match std::fs::read_to_string(p) {
         Ok(s) => match serde_json::from_str(&s) {
             Ok(serde_json::Value::Object(m)) => Ok(m),
@@ -287,7 +287,7 @@ pub fn write_map(map: &Map) -> std::io::Result<()> {
     write_map_at(&p, map)
 }
 
-fn write_map_at(p: &Path, map: &Map) -> std::io::Result<()> {
+pub(crate) fn write_map_at(p: &Path, map: &Map) -> std::io::Result<()> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }

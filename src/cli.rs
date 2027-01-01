@@ -330,10 +330,11 @@ fn set_in_project(
         Some(raw) => target.setting.parse(raw)?.as_str().map(str::to_string),
         None => None,
     };
+    let before = target.all.clone();
     let slot = target.all[target.at].folder_override_mut(target.folder);
     if *slot != value {
         *slot = value;
-        commands::save(&target.all)?;
+        commands::save(&before, &target.all)?;
     }
     Ok(changed(target.setting.key, &target.effective()?, json))
 }
