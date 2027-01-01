@@ -37,10 +37,11 @@ fn name(
     };
     let mut all = projects::read_saved().map_err(|e| io(&e))?;
     let at = find_project(&all, project_arg)?;
+    let before = all.clone();
     if let Some(value) = next
         && all[at].set_custom_name(value)
     {
-        save(&all)?;
+        save(&before, &all)?;
     }
     let project = &all[at];
     Ok(if json {
@@ -78,11 +79,12 @@ fn extras(
     } else {
         find_project(&all, project_arg)?
     };
+    let before = all.clone();
     if let Some(value) = next
         && all[at].extras_collapsed != value
     {
         all[at].extras_collapsed = value;
-        save(&all)?;
+        save(&before, &all)?;
     }
     let collapsed = all[at].extras_collapsed;
     Ok(if json {

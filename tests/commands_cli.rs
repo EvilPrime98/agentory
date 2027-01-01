@@ -53,6 +53,12 @@ fn stored(env: &Env) -> Value {
     serde_json::from_str::<Value>(&text).unwrap()[0].clone()
 }
 
+fn settings(env: &Env) -> Value {
+    let file = env.project.join(".agentory").join("project.json");
+    let text = std::fs::read_to_string(file).unwrap_or_else(|_| "{}".into());
+    serde_json::from_str(&text).unwrap()
+}
+
 #[test]
 fn add_set_rm_round_trip() {
     let env = setup("round");
@@ -66,7 +72,7 @@ fn add_set_rm_round_trip() {
 
     let out = agentory(&env, &["set", "dev-server", "--command", "pnpm dev"]);
     assert!(out.status.success());
-    assert_eq!(stored(&env)["commands"][0]["command"], "pnpm dev");
+    assert_eq!(settings(&env)["commands"][0]["command"], "pnpm dev");
 
     let out = agentory(&env, &["list"]);
     let items = json_out(&out);
@@ -80,8 +86,8 @@ fn add_set_rm_round_trip() {
 
     let out = agentory(&env, &["rm", "dev-server"]);
     assert!(out.status.success());
-    assert_eq!(stored(&env)["commands"].as_array().unwrap().len(), 1);
-    assert_eq!(stored(&env)["commands"][0]["id"], "dev-server-2");
+    assert_eq!(settings(&env)["commands"].as_array().unwrap().len(), 1);
+    assert_eq!(settings(&env)["commands"][0]["id"], "dev-server-2");
 }
 
 #[test]
@@ -168,14 +174,14 @@ fn shell_validation_and_default_shell() {
     let out = agentory(&env, &["shell", &allowed]);
     assert!(out.status.success());
     assert_eq!(json_out(&out)["shell"], allowed.as_str());
-    assert_eq!(stored(&env)["defaultShell"], allowed.as_str());
+    assert_eq!(settings(&env)["defaultShell"], allowed.as_str());
 
     let out = agentory(&env, &["shell"]);
     assert_eq!(json_out(&out)["shell"], allowed.as_str());
 
     let out = agentory(&env, &["shell", "--clear"]);
     assert!(json_out(&out)["shell"].is_null());
-    assert!(stored(&env).get("defaultShell").is_none());
+    assert!(settings(&env).get("defaultShell").is_none());
 }
 
 #[test]
@@ -183,7 +189,7 @@ fn a_slash_command_is_stored_as_typed_with_no_shell() {
     let env = setup("slash");
     let out = agentory(&env, &["add", "Deploy", "--command", "/skill --flag"]);
     assert!(out.status.success());
-    let saved = &stored(&env)["commands"][0];
+    let saved = &settings(&env)["commands"][0];
     assert_eq!(saved["command"], "/skill --flag");
     assert!(saved.get("shell").is_none());
 }
@@ -198,20 +204,52 @@ fn only_a_slash_command_takes_a_model_and_effort() {
             .status
             .success()
     );
-    assert_eq!(stored(&env)["commands"][0]["model"], "opus");
-    assert_eq!(stored(&env)["commands"][0]["effort"], "high");
+    assert_eq!(settings(&env)["commands"][0]["model"], "opus");
+    assert_eq!(settings(&env)["commands"][0]["effort"], "high");
 
     let out = agentory(&env, &["set", "deploy", "--model", "default"]);
     assert!(out.status.success());
-    assert!(stored(&env)["commands"][0].get("model").is_none());
+    assert!(settings(&env)["commands"][0].get("model").is_none());
 
     let out = agentory(&env, &["set", "deploy", "--effort", "huge"]);
     assert_eq!(error(&out)["code"], "invalid");
 
     let out = agentory(&env, &["set", "deploy", "--command", "npm run deploy"]);
     assert!(out.status.success());
-    assert!(stored(&env)["commands"][0].get("effort").is_none());
+    assert!(settings(&env)["commands"][0].get("effort").is_none());
 
     let out = agentory(&env, &["set", "deploy", "--model", "opus"]);
     assert_eq!(error(&out)["code"], "invalid");
+}
+
+#[test]
+fn an_unreadable_project_file_fails_and_is_not_changed() {
+    let env = setup("unreadable");
+    let file = env.project.join(".agentory").join("project.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "<<<<<<< ours\n{}\n";
+    std::fs::write(&file, text).unwrap();
+    for args in [&["list"][..], &["add", "Build", "--command", "make"]] {
+        let out = agentory(&env, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(error(&out)["code"], "io", "{args:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn the_first_change_moves_old_settings_and_backs_up_the_list() {
+    let env = setup("backup");
+    let old = json!([{ "id": "p1", "name": "project", "path": env.project, "customName": "Old" }])
+        .to_string();
+    std::fs::write(env.config.join("projects.json"), &old).unwrap();
+    assert!(
+        agentory(&env, &["add", "Build", "--command", "make"])
+            .status
+            .success()
+    );
+    assert_eq!(settings(&env)["customName"], "Old");
+    assert!(stored(&env).get("customName").is_none());
+    let backup = env.config.join("projects.json.bak");
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), old);
 }

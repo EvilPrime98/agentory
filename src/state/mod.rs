@@ -8,6 +8,7 @@ pub mod live;
 pub mod orchestrator;
 pub mod plan;
 pub mod prefs;
+pub mod project_file;
 pub mod projects;
 pub mod review;
 pub mod selfbuild;

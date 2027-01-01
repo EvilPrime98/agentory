@@ -194,6 +194,8 @@ agentory graphify update --project ~/code/my-app
 
 Manage a project's custom commands and default shell (the commands section of the sidebar). The project is the registered project containing the current directory; `--project PATH` overrides. The CLI never registers projects: add them in the app. Running a command stays in the app.
 
+Commands, hidden detected commands and the default shell are stored in `<project>/.agentory/project.json`. If that file is not valid JSON, the commands fail with error code `io` (exit `1`) and leave it as it is.
+
 | Command | Does |
 | --- | --- |
 | `agentory commands list` | Custom commands, then detected ones (package.json, Cargo.toml, pyproject, Makefile, ...) |
@@ -225,6 +227,8 @@ agentory commands rm dev-server --yes
 ## `agentory project`
 
 Read or change how Agentory shows a project: its name, and whether its extras are folded. The project is the registered project containing the current directory; `--project PATH` overrides. It works whether or not the app is running.
+
+The custom name is stored in `<project>/.agentory/project.json`, like the other settings that travel with the folder. Whether the extras are folded stays in `projects.json` in the Agentory config directory.
 
 ### Name
 

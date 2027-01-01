@@ -118,8 +118,14 @@ folder or in a new worktree.
 
 Everything else goes straight to the PTY.
 
-App data lives in `%APPDATA%\Agentory` (preferences, projects) and `%LOCALAPPDATA%\Agentory` (logs,
+App data lives in `%APPDATA%\Agentory` (preferences, project list) and `%LOCALAPPDATA%\Agentory` (logs,
 status files, worktrees).
+
+A project's settings (name, commands, shell, worktree choice, docs and issues folders, and the
+arguments, models and efforts of skills and docs) live in `<project>/.agentory/project.json`. To
+move a project to another computer, copy the folder, or commit `.agentory/` and clone it, then add
+the folder in Agentory and pick its GitHub account and commit author again. If you commit the file,
+keep secrets out of command lines.
 
 <details>
 <summary>Developer environment variables</summary>

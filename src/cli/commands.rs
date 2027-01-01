@@ -10,7 +10,7 @@ use crate::backend::workflow::slugify;
 use crate::model::{CustomCommand, MODEL_CHOICES, Project};
 use crate::platform::shells;
 use crate::state::prefs::BARE_EFFORTS;
-use crate::state::projects;
+use crate::state::{project_file, projects};
 
 type Res<T> = Result<T, SettingError>;
 
@@ -22,7 +22,7 @@ fn usage(message: &str) -> SettingError {
 }
 
 pub(super) fn io(e: &std::io::Error) -> SettingError {
-    err("io", format!("could not access projects.json: {e}"))
+    err("io", format!("could not access the project settings: {e}"))
 }
 
 fn invalid(message: String) -> SettingError {
@@ -49,7 +49,7 @@ pub(super) fn find_project(all: &[Project], explicit: Option<&str>) -> Res<usize
         Some(p) => std::path::absolute(p).map_err(|e| io(&e))?,
         None => std::env::current_dir().map_err(|e| io(&e))?,
     };
-    start
+    let at = start
         .ancestors()
         .find_map(|dir| {
             all.iter()
@@ -64,12 +64,15 @@ pub(super) fn find_project(all: &[Project], explicit: Option<&str>) -> Res<usize
                     start.display()
                 ),
             )
-        })
+        })?;
+    // The list holds no settings for an unreadable file, which would pass for having none.
+    project_file::overlay(&all[at]).map_err(|e| io(&e))?;
+    Ok(at)
 }
 
-pub(super) fn save(all: &[Project]) -> Res<()> {
-    let kept: Vec<&Project> = all.iter().collect();
-    projects::write_saved(&kept).map_err(|e| io(&e))
+pub(super) fn save(before: &[Project], after: &[Project]) -> Res<()> {
+    let kept: Vec<&Project> = after.iter().collect();
+    projects::write_saved(before, &kept).map_err(|e| io(&e))
 }
 
 fn check_shell(id: &str) -> Res<()> {
@@ -143,7 +146,8 @@ pub fn dispatch(args: &mut Vec<&str>, json: bool) -> Res<String> {
     let mut rest = rest.to_vec();
     let mut all = projects::read_saved().map_err(|e| io(&e))?;
     let at = find_project(&all, project_arg.as_deref())?;
-    match cmd {
+    let before = all.clone();
+    let output = match cmd {
         "list" => {
             if !rest.is_empty() {
                 return Err(usage("`list` takes no arguments"));
@@ -156,7 +160,11 @@ pub fn dispatch(args: &mut Vec<&str>, json: bool) -> Res<String> {
         "restore" => restore(&mut all, at, &rest, json),
         "shell" => shell(&mut all, at, &mut rest, json),
         other => Err(usage(&format!("unknown command `{other}`"))),
+    }?;
+    if all != before {
+        save(&before, &all)?;
     }
+    Ok(output)
 }
 
 fn list(project: &Project, json: bool) -> String {
@@ -224,7 +232,6 @@ fn add(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Res<
     };
     check_flags(&new, new.model.is_some() || new.effort.is_some())?;
     project.commands.push(new.clone());
-    save(all)?;
     Ok(done(&new, "added", json))
 }
 
@@ -291,7 +298,6 @@ fn set(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Res<
     check_flags(cmd, passed)?;
     cmd.drop_unused_flags();
     let updated = cmd.clone();
-    save(all)?;
     Ok(done(&updated, "updated", json))
 }
 
@@ -322,7 +328,6 @@ fn rm(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Res<S
         }
         None => project.hidden_detected.push((*id).to_string()),
     }
-    save(all)?;
     Ok(if json {
         pretty(&json!({ "id": id, "deleted": true }))
     } else {
@@ -335,10 +340,7 @@ fn restore(all: &mut [Project], at: usize, rest: &[&str], json: bool) -> Res<Str
         return Err(usage("`restore` takes no arguments"));
     }
     let count = all[at].hidden_detected.len();
-    if count > 0 {
-        all[at].hidden_detected.clear();
-        save(all)?;
-    }
+    all[at].hidden_detected.clear();
     Ok(if json {
         pretty(&json!({ "restored": count }))
     } else {
@@ -360,7 +362,6 @@ fn shell(all: &mut [Project], at: usize, rest: &mut Vec<&str>, json: bool) -> Re
     };
     if let Some(value) = next {
         all[at].default_shell = value;
-        save(all)?;
     }
     let current = all[at].default_shell.as_deref();
     Ok(if json {
