@@ -33,7 +33,6 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 cp "$HERE/target/release/agentory$EXE" "$OUT/"
 [ -n "$EXE" ] && cp "$HERE/target/release/agentory-helper$EXE" "$OUT/" || true
-[ -n "$EXE" ] && cp "$HERE"/target/release/*.dll "$OUT/" || true
 if [ -n "$EXE" ]; then
   powershell.exe -NoProfile -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$HERE/scripts/fetch-conpty.ps1")" -OutputDirectory "$(cygpath -w "$OUT/conpty")"

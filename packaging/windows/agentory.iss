@@ -31,6 +31,14 @@ LicenseFile=..\..\dist\Agentory\NOTICE.txt
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
 
+; Voice dictation libraries of versions up to 0.3.0. Their copies in {userappdata}\Agentory\bin stay:
+; an older build kept there as known-good.exe or active.exe needs them to start.
+[InstallDelete]
+Type: files; Name: "{app}\onnxruntime.dll"
+Type: files; Name: "{app}\onnxruntime_providers_shared.dll"
+Type: files; Name: "{app}\sherpa-onnx-c-api.dll"
+Type: files; Name: "{app}\sherpa-onnx-cxx-api.dll"
+
 [Files]
 Source: "..\..\dist\Agentory\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 ; Exe layout the helper manages (see docs/self_built_phase1_helper.md). A reinstall resets `active`
@@ -39,9 +47,6 @@ Source: "..\..\dist\Agentory\*"; DestDir: "{app}"; Flags: recursesubdirs createa
 ; `fallback` is the last resort and always follows the official release.
 Source: "..\..\dist\Agentory\agentory.exe"; DestDir: "{userappdata}\Agentory\bin"; DestName: "active.exe"; Flags: ignoreversion; Check: ShouldReplaceActive
 Source: "..\..\dist\Agentory\agentory.exe"; DestDir: "{userappdata}\Agentory\bin"; DestName: "fallback.exe"; Flags: ignoreversion
-; Voice dictation libraries must sit next to the exe that runs: without them Windows loads an older
-; onnxruntime.dll from System32 and the app crashes.
-Source: "..\..\dist\Agentory\*.dll"; DestDir: "{userappdata}\Agentory\bin"; Flags: ignoreversion skipifsourcedoesntexist
 ; The ConPTY used on Windows 10; the app looks for it in this folder beside the exe.
 Source: "..\..\dist\Agentory\conpty\*"; DestDir: "{userappdata}\Agentory\bin\conpty"; Flags: ignoreversion
 

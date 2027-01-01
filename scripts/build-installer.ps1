@@ -9,8 +9,8 @@
     nor included. Fails if the fetch fails. Local commits not pushed to dev are not built.
 
     Mirrors packaging/stage.sh + the release workflow: builds the release binary with the
-    `speech` feature (voice dictation) and stages it with the sherpa-onnx DLLs and Microsoft's
-    ConPTY (scripts\fetch-conpty.ps1) into dist\Agentory\, then compiles
+    `speech` feature (voice dictation) and stages it with Microsoft's ConPTY
+    (scripts\fetch-conpty.ps1) into dist\Agentory\, then compiles
     packaging\windows\agentory.iss with ISCC.
     Output: dist\Agentory-Setup-<version>.exe
 
@@ -105,9 +105,6 @@ Copy-Item $exe $Stage
 $helper = Join-Path $Target 'release\agentory-helper.exe'
 if (-not (Test-Path $helper)) { throw "$helper not found; run without -SkipBuild" }
 Copy-Item $helper $Stage
-$dlls = Get-ChildItem (Join-Path $Target 'release\*.dll')
-if (-not $dlls) { throw "No sherpa-onnx DLLs in $Target\release; voice recognition needs a build with --features speech (run without -SkipBuild)" }
-Copy-Item $dlls.FullName $Stage
 & (Join-Path $Src 'scripts\fetch-conpty.ps1') -OutputDirectory (Join-Path $Stage 'conpty')
 Copy-Item (Join-Path $Src 'packaging\NOTICE.txt') (Join-Path $Stage 'NOTICE.txt')
 $license = Join-Path $Src 'LICENSE'
