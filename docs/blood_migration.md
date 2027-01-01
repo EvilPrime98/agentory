@@ -78,7 +78,7 @@ There are 379 Rust tests: 353 in `src/`, 25 in `tests/` and 1 in the helper. The
 | `trash`, `sysinfo`, `windows`, `sys-locale` | `agentory.win` | Recycle Bin, process tree, registry, console, locale |
 | `rust-embed` | None found | `ui` loads fonts by path or family name: ship the files next to the executable |
 | `tracing` | `std.log` or the `log` package | File rotation may need writing |
-| `cpal`, `sherpa-onnx` | Own FFI package | No microphone input yet ([#610](https://github.com/anomalyco/blood/issues/610)). `sherpa-onnx` has a C API. |
+| `cpal`, `tinyasr` | Own FFI package | No microphone input yet ([#610](https://github.com/anomalyco/blood/issues/610)). `tinyasr` is a pure Rust crate with a C API (feature `c-api`). |
 | `winresource`, `build.rs` | Packaging script | The build id becomes a generated `.blood` file |
 
 ## Target structure
