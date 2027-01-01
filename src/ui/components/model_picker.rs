@@ -7,27 +7,50 @@ use gpui::{
 };
 
 use crate::model::MODEL_CHOICES;
+use crate::state::prefs::BARE_EFFORTS;
 use crate::ui::components::context_menu::{MenuItem, context_menu};
 use crate::ui::components::focus::Tabbable;
 use crate::ui::components::tooltip::tooltip;
 use crate::ui::icons::{Icon, icon};
+use crate::ui::pages::settings::capitalize;
 use crate::ui::theme;
 
-pub struct ModelMenu {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Flag {
+    Model,
+    Effort,
+}
+
+impl Flag {
+    fn choices(self) -> &'static [&'static str] {
+        match self {
+            Self::Model => &MODEL_CHOICES,
+            Self::Effort => &BARE_EFFORTS,
+        }
+    }
+
+    pub fn label(self, value: &str) -> SharedString {
+        if self.choices()[1..].contains(&value) {
+            capitalize(value).into()
+        } else {
+            value.to_string().into()
+        }
+    }
+}
+
+pub struct FlagMenu {
+    pub flag: Flag,
     pub key: String,
     pub position: Point<Pixels>,
 }
 
 pub fn model_name(model: &str) -> SharedString {
-    if !MODEL_CHOICES.contains(&model) {
-        return model.to_string().into();
-    }
-    let (first, rest) = model.split_at(1);
-    format!("{}{rest}", first.to_ascii_uppercase()).into()
+    Flag::Model.label(model)
 }
 
-pub fn model_button(
+pub fn flag_button(
     id: impl Into<ElementId>,
+    flag: Flag,
     current: Option<&str>,
     default_label: &SharedString,
     hint: &SharedString,
@@ -40,8 +63,11 @@ pub fn model_button(
         .items_center()
         .justify_between()
         .gap(px(4.0))
-        // Fixed, so the selectors line up whatever the model's name.
-        .w(px(128.0))
+        // Fixed, so the selectors line up whatever the value's name.
+        .w(px(match flag {
+            Flag::Model => 128.0,
+            Flag::Effort => 88.0,
+        }))
         .h(px(24.0))
         .px(px(6.0))
         .rounded(px(4.0))
@@ -62,14 +88,14 @@ pub fn model_button(
             div()
                 .min_w_0()
                 .truncate()
-                .child(current.map_or_else(|| default_label.clone(), model_name)),
+                .child(current.map_or_else(|| default_label.clone(), |v| flag.label(v))),
         )
         .child(icon(Icon::ChevronDown, px(12.0)).text_color(theme::text_muted()))
         .into_any_element()
 }
 
-pub fn model_menu(
-    menu: &ModelMenu,
+pub fn flag_menu(
+    menu: &FlagMenu,
     current: Option<&str>,
     declared: Option<&str>,
     default_label: SharedString,
@@ -78,22 +104,25 @@ pub fn model_menu(
     on_close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let on_pick = Rc::new(on_pick);
-    let other = declared.filter(|m| !MODEL_CHOICES.contains(m));
-    let items = MODEL_CHOICES
-        .into_iter()
+    let flag = menu.flag;
+    let choices = flag.choices();
+    let other = declared.filter(|v| !choices.contains(v));
+    let items = choices
+        .iter()
+        .copied()
         .chain(other)
         .enumerate()
         .map(|(i, name)| {
-            let model = (i > 0).then(|| name.to_string());
+            let value = (i > 0).then(|| name.to_string());
             let pick = on_pick.clone();
             MenuItem {
-                id: ("model-choice", i).into(),
-                icon: (model.as_deref() == current).then_some(Icon::Check),
-                label: model
+                id: ("flag-choice", i).into(),
+                icon: (value.as_deref() == current).then_some(Icon::Check),
+                label: value
                     .as_deref()
-                    .map_or_else(|| default_label.clone(), model_name),
+                    .map_or_else(|| default_label.clone(), |v| flag.label(v)),
                 disabled: false,
-                on_click: Rc::new(move |_, cx| pick(model.as_deref(), cx)),
+                on_click: Rc::new(move |_, cx| pick(value.as_deref(), cx)),
             }
         })
         .collect();
@@ -104,4 +133,17 @@ pub fn model_menu(
         items,
         on_close,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_known_choice_is_capitalized() {
+        assert_eq!(Flag::Effort.label("high"), "High");
+        assert_eq!(Flag::Model.label("opus"), "Opus");
+        assert_eq!(Flag::Model.label("claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(Flag::Effort.label(""), "");
+    }
 }

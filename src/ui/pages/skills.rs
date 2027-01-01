@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::backend::skill_draft::{SkillDraft, collapse_whitespace};
 use crate::i18n::{t, t_args};
-use crate::model::{LaunchFlags, MODEL_CHOICES, skill_model_entry};
+use crate::model::{LaunchFlags, MODEL_CHOICES, skill_entry};
 use crate::route::{GoBack, Navigate, Route};
 use crate::state::Stores;
 use crate::state::prefs::BARE_EFFORTS;
@@ -27,7 +27,7 @@ use crate::ui::components::field::{FIELD_H, Field, field_box, input_field};
 use crate::ui::components::focus::Tabbable;
 use crate::ui::components::icon_button::{glyph_button, glyph_button_enabled, icon_button};
 use crate::ui::components::modal;
-use crate::ui::components::model_picker::{ModelMenu, model_button, model_menu, model_name};
+use crate::ui::components::model_picker::{Flag, FlagMenu, flag_button, flag_menu, model_name};
 use crate::ui::components::note::{error_note, loading_note, muted_note};
 use crate::ui::components::scrollbar::Scrollbar;
 use crate::ui::components::segmented::segmented;
@@ -112,7 +112,7 @@ pub struct SkillsPage {
     args_input: Entity<TextInput>,
     args_focus: FocusHandle,
     menu_focus: FocusHandle,
-    model_menu: Option<(String, ModelMenu)>,
+    flag_menu: Option<(String, FlagMenu)>,
     _subs: Vec<Subscription>,
 }
 
@@ -198,6 +198,39 @@ fn token_badge(tokens: u32) -> Div {
 /// Room for a control a row lacks, so the ones beside it stay in one column.
 fn slot(width: f32) -> Div {
     div().flex_none().w(px(width))
+}
+
+fn flag_selector(
+    flag: Flag,
+    project: String,
+    skill: &str,
+    current: Option<&str>,
+    unset: &SharedString,
+    hint: &SharedString,
+    cx: &Context<SkillsPage>,
+) -> AnyElement {
+    let id = match flag {
+        Flag::Model => "model",
+        Flag::Effort => "effort",
+    };
+    let key = skill.to_string();
+    flag_button(
+        SharedString::from(format!("{id}-skill-{skill}")),
+        flag,
+        current,
+        unset,
+        hint,
+        cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+            let menu = FlagMenu {
+                flag,
+                key: key.clone(),
+                position: e.position(),
+            };
+            this.flag_menu = Some((project.clone(), menu));
+            window.focus(&this.menu_focus, cx);
+            cx.notify();
+        }),
+    )
 }
 
 fn result_text(name: String, lines: Vec<String>) -> impl IntoElement {
@@ -332,7 +365,7 @@ impl SkillsPage {
             args_input,
             args_focus: cx.focus_handle(),
             menu_focus: cx.focus_handle(),
-            model_menu: None,
+            flag_menu: None,
             _subs: subs,
         }
     }
@@ -412,38 +445,46 @@ impl SkillsPage {
         )
     }
 
-    fn model_menu_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (project, menu) = self.model_menu.as_ref()?;
+    fn flag_menu_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (project, menu) = self.flag_menu.as_ref()?;
+        let flag = menu.flag;
         let declared = self
             .stores
             .skills
             .read(cx)
-            .declared_models
+            .declared_flags
             .get(&menu.key)
-            .cloned();
-        let current = self
-            .stores
-            .projects
-            .read(cx)
-            .get(project)
-            .and_then(|p| p.skill_model(&menu.key, declared.as_deref()));
+            .and_then(|f| match flag {
+                Flag::Model => f.model.clone(),
+                Flag::Effort => f.effort.clone(),
+            });
+        let current = self.stores.projects.read(cx).get(project).and_then(|p| {
+            let declared = declared.as_deref();
+            match flag {
+                Flag::Model => p.skill_model(&menu.key, declared),
+                Flag::Effort => p.skill_effort(&menu.key, declared),
+            }
+        });
         let (project, skill) = (project.clone(), menu.key.clone());
         let follows = declared.clone();
         let projects = self.stores.projects.clone();
         let page = cx.entity();
-        Some(model_menu(
+        Some(flag_menu(
             menu,
             current.as_deref(),
             declared.as_deref(),
             t("skills.model.default").into(),
             &self.menu_focus,
-            move |model, cx| {
-                let entry = skill_model_entry(model, follows.as_deref());
-                projects.update(cx, |p, cx| p.set_skill_model(&project, &skill, entry, cx));
+            move |value, cx| {
+                let entry = skill_entry(value, follows.as_deref());
+                projects.update(cx, |p, cx| match flag {
+                    Flag::Model => p.set_skill_model(&project, &skill, entry, cx),
+                    Flag::Effort => p.set_skill_effort(&project, &skill, entry, cx),
+                });
             },
             move |_, cx| {
                 page.update(cx, |this, cx| {
-                    this.model_menu = None;
+                    this.flag_menu = None;
                     cx.notify();
                 })
             },
@@ -846,8 +887,10 @@ impl SkillsPage {
         let project = self.stores.projects.read(cx).selected_project().cloned();
         let default_label: SharedString = t("skills.model.default").into();
         let model_hint: SharedString = t("skills.model.hint").into();
+        let effort_label: SharedString = t("skills.new.effort").into();
+        let effort_hint: SharedString = t("skills.effort.hint").into();
         let hints = skills.snapshot.hints.clone();
-        let declared_models = skills.declared_models.clone();
+        let declared = skills.declared_flags.clone();
         let shadowed = if self.on_global(cx) {
             BTreeSet::new()
         } else {
@@ -886,15 +929,28 @@ impl SkillsPage {
                 let args = project
                     .as_ref()
                     .and_then(|p| p.skill_args.get(&name).cloned());
-                let declared = declared_models.get(&name).map(String::as_str);
+                let flags = declared.get(&name);
+                let declared_model = flags.and_then(|f| f.model.as_deref());
+                let declared_effort = flags.and_then(|f| f.effort.as_deref());
                 let model = project
                     .as_ref()
-                    .and_then(|p| p.skill_model(&name, declared));
-                let hint = match declared {
+                    .and_then(|p| p.skill_model(&name, declared_model));
+                let effort = project
+                    .as_ref()
+                    .and_then(|p| p.skill_effort(&name, declared_effort));
+                let model_hint = match declared_model {
                     Some(m) => t_args("skills.model.declared", &[("model", &model_name(m))]).into(),
                     None => model_hint.clone(),
                 };
-                let pick_model = project_id.clone().filter(|_| on_disk);
+                let effort_hint = match declared_effort {
+                    Some(e) => t_args(
+                        "skills.effort.declared",
+                        &[("effort", &Flag::Effort.label(e))],
+                    )
+                    .into(),
+                    None => effort_hint.clone(),
+                };
+                let pick = project_id.clone().filter(|_| on_disk);
                 let play = project_id.clone().filter(|_| on_disk).map(|id| {
                     let input = match &args {
                         Some(a) => format!("/{name} {a}\r"),
@@ -1053,26 +1109,29 @@ impl SkillsPage {
                             slot(24.0).into_any_element()
                         })
                     })
-                    .child(match pick_model {
-                        Some(pid) => {
-                            let skill = name.clone();
-                            model_button(
-                                SharedString::from(format!("model-skill-{name}")),
-                                model.as_deref(),
-                                &default_label,
-                                &hint,
-                                cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                                    let menu = ModelMenu {
-                                        key: skill.clone(),
-                                        position: e.position(),
-                                    };
-                                    this.model_menu = Some((pid.clone(), menu));
-                                    window.focus(&this.menu_focus, cx);
-                                    cx.notify();
-                                }),
-                            )
-                        }
+                    .child(match pick.clone() {
+                        Some(pid) => flag_selector(
+                            Flag::Model,
+                            pid,
+                            &name,
+                            model.as_deref(),
+                            &default_label,
+                            &model_hint,
+                            cx,
+                        ),
                         None => slot(128.0).into_any_element(),
+                    })
+                    .child(match pick {
+                        Some(pid) => flag_selector(
+                            Flag::Effort,
+                            pid,
+                            &name,
+                            effort.as_deref(),
+                            &effort_label,
+                            &effort_hint,
+                            cx,
+                        ),
+                        None => slot(88.0).into_any_element(),
                     })
                     .child(match edit_args {
                         Some((pid, hint)) => {
@@ -1102,7 +1161,7 @@ impl SkillsPage {
                             cx.listener(move |_, _, _, cx| {
                                 let flags = LaunchFlags {
                                     model: model.clone(),
-                                    ..Default::default()
+                                    effort: effort.clone(),
                                 };
                                 sessions::begin_new_on(&pid, Some(input.clone()), flags, cx);
                                 cx.emit(Navigate(Route::Sessions));
@@ -1723,7 +1782,7 @@ impl Render for SkillsPage {
         });
 
         let modal = self.args_modal(cx);
-        let menu = self.model_menu_popup(cx);
+        let menu = self.flag_menu_popup(cx);
         let page = self.scrollbar.overlay(
             div()
                 .id("skills-scroll")

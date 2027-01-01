@@ -40,7 +40,7 @@ one is waiting on you. Agentory puts them in one place and tells you.
   searches the SkillsMP market (set `SKILLSMP_API_KEY` for a higher quota), installs market skills pinned to
   the commit you reviewed, updates them to the latest commit after a new review, installs into the global
   skills folder, and shows each skill's context cost, usage and overlaps. Each skill, and each doc on
-  the Docs page, can be given the model its new sessions start on. New skills can be drafted there
+  the Docs page, can be given the model and effort its new sessions start on. New skills can be drafted there
   too, with their instructions and main front matter fields.
 - **Claude Code settings editor.** The **Settings** row under **Global** edits
   `~/.claude/settings.json` (or the one in `CLAUDE_CONFIG_DIR`): every option usable in that file,

@@ -12,9 +12,28 @@ pub const GLOBAL_ID: &str = "global";
 /// Models a session can start on. The first means "not set": Claude Code's settings decide.
 pub const MODEL_CHOICES: [&str; 5] = ["default", "fable", "opus", "sonnet", "haiku"];
 
-fn chosen_model(saved: &BTreeMap<String, String>, key: &str) -> Option<&'static str> {
+fn chosen(
+    saved: &BTreeMap<String, String>,
+    key: &str,
+    choices: &[&'static str],
+) -> Option<&'static str> {
     let name = saved.get(key)?;
-    MODEL_CHOICES[1..].iter().copied().find(|m| m == name)
+    choices[1..].iter().copied().find(|c| c == name)
+}
+
+fn skill_flag(
+    saved: &BTreeMap<String, String>,
+    skill: &str,
+    declared: Option<&str>,
+    choices: &[&'static str],
+) -> Option<String> {
+    // "default" is saved for either flag when the user overrides a declared value with none.
+    if saved.get(skill).map(String::as_str) == Some(MODEL_CHOICES[0]) {
+        return None;
+    }
+    chosen(saved, skill, choices)
+        .or(declared)
+        .map(str::to_string)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,9 +82,14 @@ pub struct Project {
     pub skill_args: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_models: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_efforts: BTreeMap<String, String>,
     /// Keyed by the doc's path relative to the project.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub doc_models: BTreeMap<String, String>,
+    /// Keyed like `doc_models`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub doc_efforts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_shell: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -121,7 +145,7 @@ pub fn single_line(raw: &str) -> String {
 
 /// What to save when `picked` is chosen for a skill that declares `declared`. `None` removes the
 /// entry, so the skill keeps following its file.
-pub fn skill_model_entry<'a>(picked: Option<&'a str>, declared: Option<&str>) -> Option<&'a str> {
+pub fn skill_entry<'a>(picked: Option<&'a str>, declared: Option<&str>) -> Option<&'a str> {
     (picked != declared).then(|| picked.unwrap_or(MODEL_CHOICES[0]))
 }
 
@@ -218,7 +242,9 @@ impl Project {
             use_worktree: None,
             skill_args: BTreeMap::new(),
             skill_models: BTreeMap::new(),
+            skill_efforts: BTreeMap::new(),
             doc_models: BTreeMap::new(),
+            doc_efforts: BTreeMap::new(),
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
@@ -248,16 +274,19 @@ impl Project {
     }
 
     pub fn skill_model(&self, skill: &str, declared: Option<&str>) -> Option<String> {
-        if self.skill_models.get(skill).map(String::as_str) == Some(MODEL_CHOICES[0]) {
-            return None;
-        }
-        chosen_model(&self.skill_models, skill)
-            .or(declared)
-            .map(str::to_string)
+        skill_flag(&self.skill_models, skill, declared, &MODEL_CHOICES)
+    }
+
+    pub fn skill_effort(&self, skill: &str, declared: Option<&str>) -> Option<String> {
+        skill_flag(&self.skill_efforts, skill, declared, &BARE_EFFORTS)
     }
 
     pub fn doc_model(&self, path: &str) -> Option<&'static str> {
-        chosen_model(&self.doc_models, path)
+        chosen(&self.doc_models, path, &MODEL_CHOICES)
+    }
+
+    pub fn doc_effort(&self, path: &str) -> Option<&'static str> {
+        chosen(&self.doc_efforts, path, &BARE_EFFORTS)
     }
 
     pub fn folder_override(&self, folder: Folder) -> Option<&str> {
@@ -283,7 +312,9 @@ impl Project {
             use_worktree: None,
             skill_args: BTreeMap::new(),
             skill_models: BTreeMap::new(),
+            skill_efforts: BTreeMap::new(),
             doc_models: BTreeMap::new(),
+            doc_efforts: BTreeMap::new(),
             default_shell: None,
             commands: Vec::new(),
             hidden_detected: Vec::new(),
@@ -365,11 +396,14 @@ mod folder_tests {
     }
 
     #[test]
-    fn saved_models_are_optional_and_survive_a_round_trip() {
+    fn saved_flags_are_optional_and_survive_a_round_trip() {
         let mut p: Project = serde_json::from_str(r#"{"id":"p","name":"n","path":"/p"}"#).unwrap();
         assert!(p.skill_models.is_empty() && p.doc_models.is_empty());
+        assert!(p.skill_efforts.is_empty() && p.doc_efforts.is_empty());
         p.skill_models.insert("com".into(), "haiku".into());
         p.doc_models.insert("docs/a.md".into(), "opus".into());
+        p.skill_efforts.insert("com".into(), "low".into());
+        p.doc_efforts.insert("docs/a.md".into(), "max".into());
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
     }
@@ -401,20 +435,40 @@ mod folder_tests {
             assert_eq!(p.doc_model(key), None);
             assert_eq!(p.skill_model(key, None), None);
         }
+
+        for (key, effort) in [("a", "high"), ("b", ""), ("c", "huge")] {
+            p.skill_efforts.insert(key.into(), effort.into());
+            p.doc_efforts.insert(key.into(), effort.into());
+        }
+        assert_eq!(p.doc_effort("a"), Some("high"));
+        assert_eq!(p.skill_effort("a", None).as_deref(), Some("high"));
+        for key in ["b", "c", "missing"] {
+            assert_eq!(p.doc_effort(key), None);
+            assert_eq!(p.skill_effort(key, None), None);
+        }
     }
 
     #[test]
-    fn a_declared_model_is_used_until_another_is_picked() {
+    fn a_declared_flag_is_used_until_another_is_picked() {
         let mut p = Project::global();
         let declared = Some("claude-opus-5-5");
         assert_eq!(p.skill_model("s", declared).as_deref(), declared);
         for (picked, runs_on) in [(Some("haiku"), Some("haiku")), (None, None)] {
-            let entry = skill_model_entry(picked, declared).unwrap();
+            let entry = skill_entry(picked, declared).unwrap();
             p.skill_models.insert("s".into(), entry.into());
             assert_eq!(p.skill_model("s", declared).as_deref(), runs_on);
         }
-        assert_eq!(skill_model_entry(declared, declared), None);
-        assert_eq!(skill_model_entry(None, None), None);
+        assert_eq!(skill_entry(declared, declared), None);
+        assert_eq!(skill_entry(None, None), None);
+
+        let declared = Some("high");
+        assert_eq!(p.skill_effort("s", declared).as_deref(), declared);
+        for (picked, runs_on) in [(Some("low"), Some("low")), (None, None)] {
+            let entry = skill_entry(picked, declared).unwrap();
+            p.skill_efforts.insert("s".into(), entry.into());
+            assert_eq!(p.skill_effort("s", declared).as_deref(), runs_on);
+        }
+        assert_eq!(skill_entry(declared, declared), None);
     }
 
     #[test]
